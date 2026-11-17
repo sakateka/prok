@@ -8682,7 +8682,75 @@ mod review_comments {
     }
 
     #[test]
-    fn cross_hunk_header_mix_and_trailing_hunk_header_are_refused() {
+    fn a_comment_range_spans_several_hunks() {
+        let directory = fixture();
+        two_hunks(directory.path());
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        let patch = String::from_utf8(app.capture.items[0].patch.clone()).unwrap();
+        let rows = comments::rows(&patch);
+        let position = |text: &str| rows.iter().position(|row| row.text == text).unwrap();
+        let second = rows
+            .iter()
+            .position(|row| row.kind == comments::RowKind::Hunk(1))
+            .unwrap();
+        let hunk_header = rows[second].text.to_owned();
+        // From `+line two` in the first hunk to `-line 19` in the second.
+        let (start, end) = (position("+line two"), position("-line 19"));
+        assert!(start < second && second < end);
+        open_at(&mut app, start);
+        app.key(KeyCode::Char('V'));
+        for _ in start..end {
+            app.key(KeyCode::Char('j'));
+        }
+        app.key(KeyCode::Char('c'));
+        let title = app.editor.as_ref().expect("editor opens").title.clone();
+        assert_eq!(title, "long.txt:old 19, new 2-18 (mixed)");
+        type_text(&mut app, "spans hunks");
+        ctrl(&mut app, 's');
+        assert!(app.editor.is_none());
+        let text = file(directory.path(), "review-HEAD.comments");
+        assert!(text.contains(&format!("## {title}\n")), "{text}");
+        assert!(text.contains("spans hunks"), "{text}");
+        // The excerpt shows both hunks and the `@@` row between them.
+        let section = &text[text.find(&format!("## {title}")).unwrap()..];
+        let excerpt = &section[section.find("\n```\n").expect("excerpt")..];
+        let first = excerpt.find("+line two").expect("first hunk excerpt");
+        let between = excerpt.find(&hunk_header).expect("second hunk header");
+        let last = excerpt.find("-line 19").expect("second hunk excerpt");
+        assert!(first < between && between < last, "{text}");
+        // Every selected source row carries the marker; the `@@` row does not.
+        let icons = icon_rows(&mut app);
+        for row in start..=end {
+            let marked = icons.iter().any(|(icon, _)| *icon == 1 + row - app.top);
+            assert_eq!(marked, row != second, "row {row}: {icons:?}");
+        }
+        // Restored on restart, then outdated once a selected second-hunk line changes.
+        let mut restarted = application(directory.path(), state.path());
+        assert_eq!(restarted.comments.comments, app.comments.comments);
+        assert!(!restarted.comments.comments[0].outdated);
+        assert_eq!(restarted.comments.comments[0].anchor_label(), title);
+        restarted.key(KeyCode::Enter);
+        let icons = icon_rows(&mut restarted);
+        for row in start..=end {
+            let marked = icons
+                .iter()
+                .any(|(icon, _)| *icon == 1 + row - restarted.top);
+            assert_eq!(marked, row != second, "restarted row {row}: {icons:?}");
+        }
+        let mut lines: Vec<String> = (1..=20).map(|n| format!("line {n}")).collect();
+        lines[1] = "line two".into();
+        lines[17] = "line eighteen".into();
+        lines[18] = "line nineteen".into();
+        std::fs::write(directory.path().join("long.txt"), lines.join("\n") + "\n").unwrap();
+        let changed = application(directory.path(), state.path());
+        assert!(changed.comments.comments[0].outdated);
+        let text = file(directory.path(), "review-HEAD.comments");
+        assert!(text.contains(&format!("## {title} [outdated]\n")), "{text}");
+    }
+
+    #[test]
+    fn header_mix_and_trailing_hunk_header_are_refused() {
         let directory = fixture();
         two_hunks(directory.path());
         let state = tempfile::tempdir().unwrap();
@@ -8693,18 +8761,8 @@ mod review_comments {
             .iter()
             .position(|row| row.kind == comments::RowKind::Hunk(1))
             .unwrap();
-        // Range across hunks.
-        open_at(&mut app, 6);
-        app.key(KeyCode::Char('v'));
-        for _ in 6..second + 2 {
-            app.key(KeyCode::Char('j'));
-        }
-        app.key(KeyCode::Char('c'));
-        assert!(app.editor.is_none());
-        assert!(app.status.contains("within one hunk"), "{}", app.status);
         // Range ending on the second @@.
-        app.key(KeyCode::Char('g'));
-        app.key(KeyCode::Char('g'));
+        open_at(&mut app, 0);
         for _ in 0..second - 1 {
             app.key(KeyCode::Char('j'));
         }
@@ -8722,7 +8780,8 @@ mod review_comments {
         }
         app.key(KeyCode::Char('c'));
         assert!(app.editor.is_none());
-        assert!(app.status.contains("within one hunk"), "{}", app.status);
+        assert!(app.status.contains("file header lines"), "{}", app.status);
+        assert!(!app.status.contains("hunk"), "{}", app.status);
         // Header-only range makes a file comment.
         app.key(KeyCode::Char('g'));
         app.key(KeyCode::Char('g'));

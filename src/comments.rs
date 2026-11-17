@@ -317,18 +317,24 @@ pub fn build(item: &Item, selected: &[usize]) -> Result<Comment, String> {
         .iter()
         .any(|(_, row)| row.kind == RowKind::FileHeader)
     {
-        return Err(
-            "A comment range must stay within one hunk; it includes file header lines".into(),
-        );
+        return Err("A comment range cannot include file header lines".into());
     }
     let hunk_of = |kind: RowKind| match kind {
         RowKind::Hunk(hunk) | RowKind::Source { hunk, .. } | RowKind::Other(hunk) => hunk,
         RowKind::FileHeader => usize::MAX,
     };
-    let hunk = hunk_of(chosen[0].1.kind);
-    if chosen.iter().any(|(_, row)| hunk_of(row.kind) != hunk) {
-        return Err("A comment range must stay within one hunk".into());
-    }
+    // A range may span several hunks; its excerpt runs from the first
+    // selected hunk to the last, including the `@@` rows between them.
+    let first_hunk = chosen
+        .iter()
+        .map(|(_, row)| hunk_of(row.kind))
+        .min()
+        .unwrap_or(0);
+    let last_hunk = chosen
+        .iter()
+        .map(|(_, row)| hunk_of(row.kind))
+        .max()
+        .unwrap_or(0);
     let sources: Vec<_> = chosen
         .iter()
         .filter_map(|(index, row)| match row.kind {
@@ -358,11 +364,11 @@ pub fn build(item: &Item, selected: &[usize]) -> Result<Comment, String> {
     }
     let start = rows
         .iter()
-        .position(|row| row.kind == RowKind::Hunk(hunk))
+        .position(|row| row.kind == RowKind::Hunk(first_hunk))
         .unwrap_or(0);
     let end = rows
         .iter()
-        .rposition(|row| row.kind != RowKind::FileHeader && hunk_of(row.kind) == hunk)
+        .rposition(|row| row.kind != RowKind::FileHeader && hunk_of(row.kind) == last_hunk)
         .unwrap_or(rows.len() - 1);
     let first = sources.iter().map(|source| source.0).min().unwrap_or(start);
     let last = sources.iter().map(|source| source.0).max().unwrap_or(end);
