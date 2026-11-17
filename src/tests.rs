@@ -5653,8 +5653,8 @@ fn preview_opaque_nested_navigation_and_file_selection_preserve_lifecycle() {
         }
         await_navigation(&mut app);
         if nested == "gd" {
+            // Back skips the popup, so one Ctrl-O below returns to the preview.
             app.key(KeyCode::Enter);
-            app.key_event(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
         }
         app.key_event(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
         assert!(app.definition_preview, "{nested}");
@@ -6805,7 +6805,7 @@ fn definition_preview_zero_height_defers_centering_and_dismissal_clears_it() {
             app.key(KeyCode::Enter);
             screen(&mut app, 100, 24);
             assert_eq!(app.top, 40);
-            app.key(KeyCode::Char('q'));
+            // Back skips the gd popup and returns to the definition preview.
             app.key(KeyCode::Char('q'));
         }
         app.key(KeyCode::Char('q'));
@@ -11312,15 +11312,13 @@ fn definitions_popup_preserves_origin_and_handles_selection_mouse_resize_and_emp
         app.popup_rows
             .contains(&app::PopupRow::Result(nav.selected))
     );
-    let selected = nav.selected;
     app.key(KeyCode::Enter);
     assert!(app.navigation.is_none());
+    // Back skips the popup and returns straight to the origin.
     app.key_event(crossterm::event::KeyEvent::new(
         KeyCode::Char('o'),
         crossterm::event::KeyModifiers::CONTROL,
     ));
-    assert_eq!(app.navigation.as_ref().unwrap().selected, selected);
-    app.key(KeyCode::Esc);
     assert!(app.navigation.is_none());
     assert_eq!(
         (app.cursor, app.top, app.left),
@@ -13042,6 +13040,22 @@ mod rich_navigation_popup {
         popup(app, " fn foo() {}", 4, "gd");
     }
 
+    /// The diff where `popup` pressed gd/gr on `row_text` is shown again.
+    fn assert_at_origin(app: &App, row_text: &str) {
+        assert!(app.navigation.is_none());
+        let preview = app.preview.as_ref().unwrap();
+        let line = preview.lines[app.cursor.0].to_string();
+        assert_eq!((line.as_str(), app.cursor.1), (row_text, 4));
+        assert!(
+            !preview
+                .title
+                .as_deref()
+                .is_some_and(|title| title.starts_with("Captured")),
+            "{:?}",
+            preview.title
+        );
+    }
+
     fn references(app: &mut App) {
         popup(app, " fn foo() {}", 4, "gr");
     }
@@ -13407,9 +13421,9 @@ mod rich_navigation_popup {
             Some("Captured new beta.rs")
         );
         assert_eq!(app.cursor.0, 4);
+        // Back skips the popup and returns to the origin diff.
         app.key_event(ctrl('o'));
-        assert!(app.popup_navigation());
-        assert_eq!(selected(&app), 1);
+        assert_at_origin(&app, " fn foo() {}");
         assert!(app.marks.iter().all(|marked| !marked));
     }
 
@@ -13446,10 +13460,17 @@ mod rich_navigation_popup {
             Some("Captured new beta.rs")
         );
         assert_eq!(app.cursor.0, 4);
-        // Keyboard selection still reveals the header of a group's first result.
+        // Back skips the popup; reopen it to check that keyboard selection
+        // still reveals the header of a group's first result.
         app.key_event(ctrl('o'));
+        assert_at_origin(&app, " fn foo() {}");
+        references(&mut app);
+        for _ in 0..2 {
+            screen(&mut app, 100, 9);
+            app.key(KeyCode::Char('j'));
+        }
         screen(&mut app, 100, 9);
-        app.key(KeyCode::Char('j'));
+        assert_eq!(app.popup_rows, [PopupRow::Result(1), PopupRow::Result(2)]);
         app.key(KeyCode::Char('k'));
         screen(&mut app, 100, 9);
         assert_eq!(
@@ -13599,10 +13620,103 @@ mod rich_navigation_popup {
         app.key(KeyCode::Enter);
         assert!(app.navigation.is_none());
         assert_eq!(app.popup_views.cached(), 0);
+        // Back skips the popup, so nothing is highlighted again.
         app.key_event(ctrl('o'));
+        assert_at_origin(&app, " fn bar() {}");
         screen(&mut app, 200, 50);
-        assert_eq!(app.popup_views.cached(), 1);
-        app.key(KeyCode::Esc);
         assert_eq!(app.popup_views.cached(), 0);
+    }
+
+    #[test]
+    fn back_skips_the_popup_and_returns_to_where_gd_or_gr_was_pressed() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        definitions(&mut app);
+        let origin = (
+            app.preview.as_ref().unwrap().lines.clone(),
+            app.cursor,
+            app.top,
+            app.left,
+        );
+        // gd from the diff, then gr from the opened source.
+        app.key(KeyCode::Enter);
+        assert!(app.navigation.is_none());
+        screen(&mut app, 100, 24);
+        let source = (
+            app.preview.as_ref().unwrap().title.clone(),
+            app.cursor,
+            app.top,
+            app.left,
+        );
+        app.key(KeyCode::Char('g'));
+        app.key(KeyCode::Char('r'));
+        await_navigation(&mut app);
+        assert!(app.popup_navigation());
+        app.key(KeyCode::Char('j'));
+        app.key(KeyCode::Enter);
+        assert!(app.navigation.is_none());
+        assert_ne!(app.cursor, source.1);
+        // Each back returns to where gd/gr was pressed; no popup reappears.
+        app.key_event(ctrl('o'));
+        assert!(!app.popup_navigation());
+        assert_eq!(
+            (
+                app.preview.as_ref().unwrap().title.clone(),
+                app.cursor,
+                app.top,
+                app.left,
+            ),
+            source
+        );
+        app.key_event(ctrl('o'));
+        assert!(!app.popup_navigation());
+        assert_eq!(
+            (
+                app.preview.as_ref().unwrap().lines.clone(),
+                app.cursor,
+                app.top,
+                app.left,
+            ),
+            origin
+        );
+        app.key_event(ctrl('o'));
+        assert_eq!(app.status, "No earlier navigation target");
+        // Escape on an open popup still restores the origin.
+        definitions(&mut app);
+        app.key(KeyCode::Char('j'));
+        app.key(KeyCode::Esc);
+        assert_at_origin(&app, " fn foo() {}");
+        assert_eq!(
+            (
+                app.preview.as_ref().unwrap().lines.clone(),
+                app.cursor,
+                app.top,
+                app.left,
+            ),
+            origin
+        );
+        // The Emacs keymap: alt-. opens the popup and alt-, returns past it.
+        app.bindings =
+            keybindings::Bindings::new(keybindings::Keymap::Emacs, true, &Default::default())
+                .unwrap();
+        app.key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char('.'),
+            crossterm::event::KeyModifiers::ALT,
+        ));
+        await_navigation(&mut app);
+        assert!(app.popup_navigation());
+        app.key(KeyCode::Enter);
+        assert!(app.navigation.is_none());
+        app.key_event(crossterm::event::KeyEvent::new(
+            KeyCode::Char(','),
+            crossterm::event::KeyModifiers::ALT,
+        ));
+        assert!(!app.popup_navigation());
+        assert_eq!(
+            (app.preview.as_ref().unwrap().lines.clone(), app.cursor),
+            (origin.0, origin.1)
+        );
+        assert!(app.marks.iter().all(|marked| !marked));
     }
 }

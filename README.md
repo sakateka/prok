@@ -175,9 +175,10 @@ the selected result's file sits beside the list, or below it in narrow
 terminals, and follows the selection. `j` / `k`, the arrows, page keys or the
 mouse wheel select; a click selects a result (a click on a file header selects
 its first result), `Enter` or a double-click opens it, `Esc` returns and `[` /
-`]` search the old / new side. `:set icons` shows Nerd Font file icons before
-the file headers and `:set noicons` hides them; the setting is saved in the
-configuration.
+`]` search the old / new side. After opening a result, `Ctrl-O` goes straight
+back to where `gd` or `gr` was pressed; the result window does not reappear.
+`:set icons` shows Nerd Font file icons before the file headers and
+`:set noicons` hides them; the setting is saved in the configuration.
 
 Highlighting covers the same languages plus TOML, Meson and Just through tree-sitter, and
 everything else bat supports through syntect. Systemd service files, YAML and

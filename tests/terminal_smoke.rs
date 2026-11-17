@@ -2070,6 +2070,8 @@ fn rich_navigation_popup(ctx: &Ctx) {
     session.wait_text("+fn alpha_user() { rich_target(); }");
     // Search puts the cursor on the definition; gr lists its references.
     session.send(b"/rich_target\r");
+    session.wait_text("/rich_target · 1/");
+    let origin = cursor(&session);
     session.send(b"gr");
     session.wait_text(" References · rich_target · 4 results ");
     session.wait_text(" gamma.rs  new  1");
@@ -2125,13 +2127,30 @@ fn rich_navigation_popup(ctx: &Ctx) {
     session.pump(0.5);
     assert!(session.text().contains(" beta.rs:2  new "));
     assert!(session.text().contains(" References · rich_target "));
-    // A double-click opens a result; back returns to the same popup.
+    // A double-click opens a result; back skips the popup and returns to the
+    // diff position where gr was pressed.
     session.send(&[click(beta_x + 4, beta_y + 2), click(beta_x + 4, beta_y + 2)].concat());
     session.wait_text("Captured new beta.rs");
     assert!(!session.text().contains("References · "));
     session.send(b"\x0f");
+    session.wait_text("+fn alpha_user() { rich_target(); }");
+    session.pump(0.5);
+    assert!(
+        !session.text().contains("References · "),
+        "{}",
+        session.text()
+    );
+    assert_eq!(cursor(&session), origin, "{}", session.text());
+    // A further back continues with earlier history: here there is none.
+    session.send(b"\x0f");
+    session.wait_text("No earlier navigation target");
+    assert!(
+        !session.text().contains("References · "),
+        "{}",
+        session.text()
+    );
+    session.send(b"gr");
     session.wait_text(" References · rich_target · 4 results ");
-    session.wait_text(" beta.rs:3  new ");
     // Side switching re-queries and redraws the popup.
     session.send(b"[");
     session.wait_text(" References · rich_target · 3 results ");

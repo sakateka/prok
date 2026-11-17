@@ -2118,14 +2118,17 @@ impl App {
                 preview.title.as_deref().unwrap_or("Captured source")
             ));
         }
-        // A unique preview returns straight to its origin. Ambiguous previews
+        // A unique preview and a gd/gr popup return straight to their origin,
+        // which `begin_navigation` saved. Ambiguous previews and symbol search
         // retain the chosen candidate list as the immediate return view.
-        if !is_definition_preview
-            || self
-                .navigation
+        let skip_list = if is_definition_preview {
+            self.navigation
                 .as_ref()
-                .is_some_and(|nav| nav.candidates.len() > 1)
-        {
+                .is_none_or(|nav| nav.candidates.len() <= 1)
+        } else {
+            self.popup_navigation()
+        };
+        if !skip_list {
             self.save_view();
         }
         self.definition_preview = is_definition_preview || self.definition_preview;
