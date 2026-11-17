@@ -337,6 +337,17 @@ impl Bindings {
             .collect::<Vec<_>>()
             .join("/")
     }
+    /// The shortest key bound to `action`, for compact hints; empty when unbound.
+    pub fn short_label(&self, action: Action) -> String {
+        use unicode_width::UnicodeWidthStr;
+        self.bindings
+            .iter()
+            .filter(|b| b.action == action && !b.supplemental)
+            .map(|b| b.label.as_str())
+            .min_by_key(|label| label.width())
+            .unwrap_or_default()
+            .to_owned()
+    }
     pub fn help_entries(&self) -> Vec<(Action, String)> {
         Action::ALL
             .iter()

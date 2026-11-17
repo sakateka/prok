@@ -60,6 +60,68 @@ pub struct NotesPopup {
     pub max_scroll: u16,
 }
 
+/// One row of the gd/gr popup list. Results arrive sorted by side, path and
+/// line, so each captured source forms one contiguous group under a header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopupRow {
+    /// A file header; clicking it selects the group's first result.
+    Header { first: usize, count: usize },
+    /// The candidate at this index.
+    Result(usize),
+}
+
+/// Every list row of the gd/gr popup: a header per file group, then its results.
+pub fn popup_rows(candidates: &[Candidate]) -> Vec<PopupRow> {
+    let mut rows = Vec::with_capacity(candidates.len());
+    let mut first = 0;
+    while first < candidates.len() {
+        let source = candidates[first].source;
+        let count = candidates[first..]
+            .iter()
+            .take_while(|candidate| candidate.source == source)
+            .count();
+        rows.push(PopupRow::Header { first, count });
+        rows.extend((first..first + count).map(PopupRow::Result));
+        first += count;
+    }
+    rows
+}
+
+/// Highlighted captured-source views behind the gd/gr popup. The UI redraws
+/// every 50 ms, so each source is highlighted once and reused across frames
+/// and selection moves until navigation ends or the theme changes.
+#[derive(Default)]
+pub struct SourceViews {
+    views: std::collections::HashMap<usize, Preview>,
+    /// Views built so far; lets tests prove reuse.
+    pub builds: usize,
+}
+
+impl SourceViews {
+    pub fn get(
+        &mut self,
+        catalog: &crate::source::Catalog,
+        source: usize,
+        theme: &Theme,
+    ) -> Option<&Preview> {
+        let captured = catalog.sources.get(source)?;
+        let builds = &mut self.builds;
+        Some(self.views.entry(source).or_insert_with(|| {
+            *builds += 1;
+            Preview::source(captured, theme)
+        }))
+    }
+
+    pub fn clear(&mut self) {
+        self.views.clear();
+    }
+
+    #[cfg(test)]
+    pub fn cached(&self) -> usize {
+        self.views.len()
+    }
+}
+
 /// Case-insensitive subsequence positions, in Unicode scalar indices.
 pub fn fuzzy_positions(text: &str, query: &str) -> Option<Vec<usize>> {
     let mut input = text.chars().enumerate();
@@ -107,8 +169,17 @@ pub struct App {
     pub file_area: Rect,
     pub preview_area: Rect,
     pub popup_area: Rect,
+    /// Visible gd/gr popup list rows from `popup_area.y` down, as last drawn.
+    pub popup_rows: Vec<PopupRow>,
+    pub popup_views: SourceViews,
+    /// Nerd Font file icons before gd/gr popup file headers.
+    pub icons: bool,
     pub file_offset: usize,
     last_click: Option<(usize, Instant)>,
+    /// The gd/gr result last selected by a click. Layout keeps it under the
+    /// pointer rather than scrolling to reveal its file header, so a
+    /// double-click lands on the same row; keys and the wheel unpin it.
+    popup_clicked: Option<usize>,
     motion_count: usize,
     pub bindings: Bindings,
     pub theme: Theme,
@@ -227,8 +298,12 @@ impl App {
             file_area: Rect::default(),
             preview_area: Rect::default(),
             popup_area: Rect::default(),
+            popup_rows: Vec::new(),
+            popup_views: SourceViews::default(),
+            icons: false,
             file_offset: 0,
             last_click: None,
+            popup_clicked: None,
             motion_count: 0,
             bindings: Bindings::default(),
             theme,
@@ -484,6 +559,40 @@ impl App {
         }
     }
 
+    /// Lay out the gd/gr popup list for `height` rows. Scrolling counts
+    /// visual rows (file headers included): the selected result stays
+    /// visible, with its file header when it is the group's first and there
+    /// is room. Records which candidate each visible row selects.
+    pub fn layout_popup(&mut self, height: usize) {
+        self.popup_rows.clear();
+        let Some(nav) = self.navigation.as_mut() else {
+            return;
+        };
+        let rows = popup_rows(&nav.candidates);
+        nav.viewport = height;
+        if let Some(row) = rows
+            .iter()
+            .position(|row| *row == PopupRow::Result(nav.selected))
+        {
+            let clicked = self.popup_clicked == Some(nav.selected);
+            let top = row
+                .checked_sub(1)
+                .filter(|above| {
+                    !clicked && height > 1 && matches!(rows[*above], PopupRow::Header { .. })
+                })
+                .unwrap_or(row);
+            if top < nav.scroll {
+                nav.scroll = top;
+            }
+            if height > 0 && row >= nav.scroll + height {
+                nav.scroll = row + 1 - height;
+            }
+        }
+        nav.scroll = nav.scroll.min(rows.len().saturating_sub(height.max(1)));
+        self.popup_rows
+            .extend(rows.into_iter().skip(nav.scroll).take(height));
+    }
+
     fn scroll_help(&mut self, rows: isize) {
         let lines = self.filtered_help().len();
         if let Some(help) = &mut self.help {
@@ -558,6 +667,7 @@ impl App {
                     } else {
                         3
                     };
+                    self.popup_clicked = None;
                     if let Some(nav) = &mut self.navigation {
                         nav.selected = nav
                             .selected
@@ -567,20 +677,39 @@ impl App {
                     self.render_candidates();
                 }
                 MouseEventKind::Down(MouseButton::Left) => {
-                    let nav = self.navigation.as_mut().expect("popup navigation");
-                    let index = nav.scroll + (mouse.row - self.popup_area.y) as usize;
-                    if index < nav.candidates.len() {
-                        let double = self.last_click.is_some_and(|(previous, time)| {
-                            previous == index
-                                && now.saturating_duration_since(time) <= Duration::from_millis(400)
-                        });
-                        nav.selected = index;
-                        self.last_click = if double { None } else { Some((index, now)) };
-                        if double {
-                            self.open_candidate();
-                        } else {
+                    let offset = (mouse.row - self.popup_area.y) as usize;
+                    match self.popup_rows.get(offset).copied() {
+                        // A file header selects its group's first result.
+                        Some(PopupRow::Header { first, .. }) => {
+                            self.last_click = None;
+                            if let Some(nav) = &mut self.navigation
+                                && first < nav.candidates.len()
+                            {
+                                nav.selected = first;
+                            }
                             self.render_candidates();
                         }
+                        Some(PopupRow::Result(index))
+                            if self
+                                .navigation
+                                .as_ref()
+                                .is_some_and(|nav| index < nav.candidates.len()) =>
+                        {
+                            let double = self.last_click.is_some_and(|(previous, time)| {
+                                previous == index
+                                    && now.saturating_duration_since(time)
+                                        <= Duration::from_millis(400)
+                            });
+                            self.navigation.as_mut().expect("popup navigation").selected = index;
+                            self.popup_clicked = Some(index);
+                            self.last_click = if double { None } else { Some((index, now)) };
+                            if double {
+                                self.open_candidate();
+                            } else {
+                                self.render_candidates();
+                            }
+                        }
+                        _ => self.last_click = None,
                     }
                 }
                 _ => {}
@@ -678,6 +807,7 @@ impl App {
 
     pub fn key_event(&mut self, key: KeyEvent) -> bool {
         self.last_click = None;
+        self.popup_clicked = None;
         if self.editor.is_some() {
             return self.editor_key(key);
         }
@@ -1404,6 +1534,7 @@ impl App {
     /// views reachable through history and nothing else.
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.popup_views.clear();
         if let Some(preview) = &mut self.preview {
             preview.restyle(&theme);
         }
@@ -1640,6 +1771,7 @@ impl App {
     fn abandon_navigation(&mut self) {
         self.invalidate_analysis();
         self.navigation = None;
+        self.popup_views.clear();
         self.documentation = false;
         self.definition_preview = false;
         self.center_preview_on_layout = None;
@@ -1649,6 +1781,7 @@ impl App {
     fn back(&mut self) {
         self.selection = None;
         self.invalidate_analysis();
+        self.popup_views.clear();
         if let Some(view) = self.history.pop() {
             self.preview = view.preview;
             self.top = view.top;
@@ -1997,6 +2130,7 @@ impl App {
         }
         self.definition_preview = is_definition_preview || self.definition_preview;
         self.navigation = None;
+        self.popup_views.clear();
         self.preview = Some(preview);
         self.side = side;
         self.source = Some(candidate.source);

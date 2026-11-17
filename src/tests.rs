@@ -7769,6 +7769,8 @@ fn palette_entries_follow_the_registry_order() {
         "set nowrap".into(),
         "set cursorline".into(),
         "set nocursorline".into(),
+        "set icons".into(),
+        "set noicons".into(),
         "help".into(),
     ]);
     assert_eq!(
@@ -7787,6 +7789,8 @@ fn palette_entries_follow_the_registry_order() {
             "save line wrapping in configuration"
         } else if entry.text == "set cursorline" || entry.text == "set nocursorline" {
             "save cursor line visibility"
+        } else if entry.text == "set icons" || entry.text == "set noicons" {
+            "save file icons in definition/reference results"
         } else if entry.text.starts_with("set ") {
             commands::SETTINGS[0].summary
         } else {
@@ -11285,7 +11289,7 @@ fn definitions_popup_preserves_origin_and_handles_selection_mouse_resize_and_emp
     await_navigation(&mut app);
     assert!(app.navigation.as_ref().unwrap().candidates.len() > 2);
     let buffer = screen(&mut app, 100, 24);
-    assert!(screen_text(&buffer).contains("Definitions candidates"));
+    assert!(screen_text(&buffer).contains(" Definitions · target · 20 results "));
     assert_eq!(app.preview.as_ref().unwrap().lines, origin.3);
     let outside = (app.selected, app.cursor);
     app.mouse(
@@ -11304,7 +11308,10 @@ fn definitions_popup_preserves_origin_and_handles_selection_mouse_resize_and_emp
     assert_eq!(app.navigation.as_ref().unwrap().selected, 4);
     screen(&mut app, 40, 8);
     let nav = app.navigation.as_ref().unwrap();
-    assert!(nav.selected >= nav.scroll && nav.selected < nav.scroll + nav.viewport);
+    assert!(
+        app.popup_rows
+            .contains(&app::PopupRow::Result(nav.selected))
+    );
     let selected = nav.selected;
     app.key(KeyCode::Enter);
     assert!(app.navigation.is_none());
@@ -12971,5 +12978,631 @@ mod live_search {
                 "{offset}: {cell:?}"
             );
         }
+    }
+}
+
+mod rich_navigation_popup {
+    use super::*;
+    use app::PopupRow;
+    use crossterm::event::{MouseButton, MouseEventKind};
+
+    /// `foo` has three definitions in three files and three references in two
+    /// files; alpha.rs changed, so its diff shows the definition and a call.
+    fn repository() -> tempfile::TempDir {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        git_run(path, &["init", "-q"]);
+        git_run(path, &["config", "user.name", "Review Test"]);
+        git_run(path, &["config", "user.email", "review@example.invalid"]);
+        std::fs::write(
+            path.join("alpha.rs"),
+            "fn foo() {}\nfn alpha_user() {\n    foo();\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            path.join("beta.rs"),
+            "mod inner {\n    pub fn foo() {}\n}\nfn beta_user() {\n    foo();\n    foo();\n}\n",
+        )
+        .unwrap();
+        std::fs::write(path.join("gamma.rs"), "fn foo() {}\n").unwrap();
+        git_run(path, &["add", "."]);
+        git_run(path, &["commit", "-qm", "initial"]);
+        std::fs::write(
+            path.join("alpha.rs"),
+            "// alpha\nfn foo() {}\nfn alpha_user() {\n    foo();\n}\n",
+        )
+        .unwrap();
+        directory
+    }
+
+    /// Open the first file's diff, put the cursor at `column` of the diff row
+    /// `row_text` and type `keys` (gd/gr), then wait for the results.
+    fn popup(app: &mut App, row_text: &str, column: usize, keys: &str) {
+        if app.preview.is_none() {
+            app.key(KeyCode::Enter);
+        }
+        screen(app, 100, 24);
+        let row = app
+            .preview
+            .as_ref()
+            .unwrap()
+            .lines
+            .iter()
+            .position(|line| line.to_string() == row_text)
+            .unwrap_or_else(|| panic!("{row_text:?} is not a diff row"));
+        app.cursor = (row, column);
+        for key in keys.chars() {
+            app.key(KeyCode::Char(key));
+        }
+        await_navigation(app);
+        assert!(app.popup_navigation());
+    }
+
+    fn definitions(app: &mut App) {
+        popup(app, " fn foo() {}", 4, "gd");
+    }
+
+    fn references(app: &mut App) {
+        popup(app, " fn foo() {}", 4, "gr");
+    }
+
+    /// Cell column and row of the first occurrence of `text` on screen.
+    fn find(buffer: &ratatui::buffer::Buffer, text: &str) -> Option<(u16, u16)> {
+        (0..buffer.area.height).find_map(|y| {
+            let symbols: Vec<&str> = (0..buffer.area.width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect();
+            let byte = symbols.concat().find(text)?;
+            let mut offset = 0;
+            symbols
+                .iter()
+                .position(|symbol| {
+                    let found = offset == byte;
+                    offset += symbol.len();
+                    found
+                })
+                .map(|x| (x as u16, y))
+        })
+    }
+
+    fn at(buffer: &ratatui::buffer::Buffer, text: &str) -> (u16, u16) {
+        find(buffer, text).unwrap_or_else(|| panic!("{text:?} not on screen"))
+    }
+
+    fn click(app: &mut App, x: u16, y: u16, now: std::time::Instant) {
+        app.mouse(
+            mouse_event(MouseEventKind::Down(MouseButton::Left), x, y),
+            now,
+        );
+    }
+
+    /// Screen row of a visible list row.
+    fn list_row(app: &App, row: PopupRow) -> u16 {
+        let offset = app.popup_rows.iter().position(|r| *r == row).unwrap();
+        app.popup_area.y + offset as u16
+    }
+
+    #[test]
+    fn title_names_the_operation_symbol_and_count() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        definitions(&mut app);
+        let buffer = screen(&mut app, 120, 40);
+        let text = screen_text(&buffer);
+        assert!(text.contains("╭ Definitions · foo · 3 results ─"), "{text}");
+        assert!(!text.contains("candidates for"));
+        // Footer hints come from the active bindings.
+        assert!(
+            text.contains(" enter open · esc back · j/k select · [/] old/new "),
+            "{text}"
+        );
+        assert_eq!(
+            buffer[at(&buffer, "╭ Definitions")].fg,
+            app.theme.border_focused
+        );
+        assert!(text.contains("╯") && text.contains("╰"));
+        app.key(KeyCode::Esc);
+        assert!(app.navigation.is_none());
+        references(&mut app);
+        let text = screen_text(&screen(&mut app, 120, 40));
+        assert!(text.contains(" References · foo · 3 results "), "{text}");
+    }
+
+    #[test]
+    fn one_result_is_singular_and_previewed() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        popup(&mut app, " fn alpha_user() {", 4, "gd");
+        let buffer = screen(&mut app, 200, 50);
+        let text = screen_text(&buffer);
+        assert!(
+            text.contains(" Definitions · alpha_user · 1 result "),
+            "{text}"
+        );
+        assert!(text.contains(" alpha.rs:3  new "), "{text}");
+        assert!(text.contains("› 3 fn alpha_user() {"), "{text}");
+        assert!(text.contains("  2 fn foo() {}"), "{text}");
+    }
+
+    #[test]
+    fn results_are_grouped_under_file_headers() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        let buffer = screen(&mut app, 200, 50);
+        assert_eq!(
+            app.popup_rows,
+            [
+                PopupRow::Header { first: 0, count: 1 },
+                PopupRow::Result(0),
+                PopupRow::Header { first: 1, count: 2 },
+                PopupRow::Result(1),
+                PopupRow::Result(2),
+            ]
+        );
+        let (x, alpha) = at(&buffer, " alpha.rs  new  1");
+        let (_, beta) = at(&buffer, " beta.rs  new  2");
+        assert_eq!(alpha, app.popup_area.y);
+        assert_eq!(x, app.popup_area.x);
+        assert_eq!(beta, alpha + 2);
+        let row = |y: u16| row_text(&buffer, y);
+        assert!(
+            row(alpha + 1).contains("   4:5  foo();"),
+            "{}",
+            row(alpha + 1)
+        );
+        assert!(
+            row(beta + 1).contains("   5:5  foo();"),
+            "{}",
+            row(beta + 1)
+        );
+        assert!(
+            row(beta + 2).contains("   6:5  foo();"),
+            "{}",
+            row(beta + 2)
+        );
+        // Paths are accented; badges use the added tones; counts are dim.
+        let theme = app.theme;
+        let (path_x, _) = at(&buffer, "alpha.rs  new");
+        assert_eq!(buffer[(path_x, alpha)].fg, theme.hunk);
+        assert!(buffer[(path_x, alpha)].modifier.contains(Modifier::BOLD));
+        let badge = &buffer[(path_x + "alpha.rs  ".len() as u16, alpha)];
+        assert_eq!(
+            (badge.symbol(), badge.fg, badge.bg),
+            ("n", theme.added_fg, theme.added_bg)
+        );
+        let count = &buffer[(path_x + "alpha.rs  new  ".len() as u16, alpha)];
+        assert_eq!((count.symbol(), count.fg), ("1", theme.metrics));
+        let (location_x, _) = at(&buffer, "4:5");
+        assert_eq!(buffer[(location_x, alpha + 1)].fg, theme.metrics);
+    }
+
+    #[test]
+    fn result_lines_use_theme_syntax_colors_and_emphasize_the_symbol() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        app.set_theme(theme::Theme::classic());
+        definitions(&mut app);
+        let buffer = screen(&mut app, 200, 50);
+        let theme = app.theme;
+        let keyword = theme.capture(theme::capture("keyword").unwrap());
+        assert_eq!(keyword, Some(Color::Magenta));
+        // The unselected gamma.rs result: highlighted, symbol bold+underlined.
+        let gamma = list_row(&app, PopupRow::Result(2));
+        let line = row_text(&buffer, gamma);
+        assert!(line.contains("   1:4   fn foo() {}"), "{line}");
+        let fn_x = app.popup_area.x + "   1:4   ".len() as u16;
+        let cell = &buffer[(fn_x, gamma)];
+        assert_eq!((cell.symbol(), cell.fg), ("f", Color::Magenta));
+        assert!(!cell.modifier.contains(Modifier::UNDERLINED));
+        for offset in 3..6 {
+            let cell = &buffer[(fn_x + offset, gamma)];
+            assert!(
+                cell.modifier
+                    .contains(Modifier::BOLD | Modifier::UNDERLINED),
+                "{cell:?}"
+            );
+        }
+        // Leading whitespace is trimmed from result lines.
+        let beta = list_row(&app, PopupRow::Result(1));
+        assert!(
+            row_text(&buffer, beta).contains("   2:12  pub fn foo() {}"),
+            "{}",
+            row_text(&buffer, beta)
+        );
+        // The preview marks the target row and emphasizes the symbol there.
+        let (marker_x, marker_y) = at(&buffer, "› 2 fn foo() {}");
+        assert_eq!(buffer[(marker_x, marker_y)].bg, theme.target_line);
+        let symbol = &buffer[(marker_x + "› 2 fn ".chars().count() as u16, marker_y)];
+        assert_eq!(symbol.symbol(), "f");
+        assert!(
+            symbol
+                .modifier
+                .contains(Modifier::BOLD | Modifier::UNDERLINED)
+        );
+        assert_eq!(symbol.bg, theme.target_line);
+        let keyword = &buffer[(marker_x + "› 2 ".chars().count() as u16, marker_y)];
+        assert_eq!(keyword.fg, Color::Magenta);
+        let (_, other) = at(&buffer, "  1 // alpha");
+        assert_ne!(buffer[(marker_x, other)].bg, theme.target_line);
+        assert_eq!(buffer[(marker_x + 2, other)].fg, theme.metrics);
+    }
+
+    #[test]
+    fn selection_moves_the_row_and_the_preview_follows() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        let selected = |app: &mut App| {
+            let buffer = screen(app, 200, 50);
+            let rows: Vec<_> = app
+                .popup_rows
+                .iter()
+                .enumerate()
+                .filter(|(offset, _)| {
+                    buffer[(app.popup_area.x + 2, app.popup_area.y + *offset as u16)]
+                        .modifier
+                        .contains(Modifier::REVERSED)
+                })
+                .map(|(_, row)| *row)
+                .collect();
+            (rows, screen_text(&buffer))
+        };
+        let (rows, text) = selected(&mut app);
+        assert_eq!(rows, [PopupRow::Result(0)]);
+        assert!(text.contains(" alpha.rs:4  new "), "{text}");
+        assert!(text.contains("› 4     foo();"), "{text}");
+        app.key(KeyCode::Char('j'));
+        let (rows, text) = selected(&mut app);
+        assert_eq!(rows, [PopupRow::Result(1)]);
+        assert!(text.contains(" beta.rs:5  new "), "{text}");
+        assert!(text.contains("› 5     foo();"), "{text}");
+        app.key(KeyCode::Char('j'));
+        let (rows, text) = selected(&mut app);
+        assert_eq!(rows, [PopupRow::Result(2)]);
+        assert!(text.contains(" beta.rs:6  new "), "{text}");
+        app.key(KeyCode::Char('k'));
+        app.key(KeyCode::Char('k'));
+        let (rows, text) = selected(&mut app);
+        assert_eq!(rows, [PopupRow::Result(0)]);
+        assert!(text.contains(" alpha.rs:4  new "), "{text}");
+    }
+
+    #[test]
+    fn wide_terminals_show_the_preview_right_of_the_list() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        let buffer = screen(&mut app, 200, 50);
+        // 90% of 200 capped at 160 wide, 70% of 50 high, centered.
+        assert_eq!(buffer[(20, 7)].symbol(), "╭");
+        assert_eq!(buffer[(179, 41)].symbol(), "╯");
+        let (list_x, list_y) = at(&buffer, " alpha.rs  new  1");
+        let (preview_x, preview_y) = at(&buffer, " alpha.rs:4  new ");
+        assert_eq!(list_y, preview_y);
+        let rule = list_x + 158 * 2 / 5;
+        assert!(preview_x > rule, "{preview_x} {rule}");
+        assert_eq!(buffer[(rule, list_y)].symbol(), "│");
+        assert_eq!(buffer[(rule, 7)].symbol(), "┬");
+        assert_eq!(buffer[(rule, 41)].symbol(), "┴");
+        assert_eq!(app.popup_area.width, rule - list_x);
+        // About five lines around the target, more when the pane is taller.
+        let (_, target) = at(&buffer, "› 4     foo();");
+        assert_eq!(target, preview_y + 4);
+    }
+
+    #[test]
+    fn narrow_terminals_show_the_preview_below_the_list() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        let buffer = screen(&mut app, 80, 40);
+        let (list_x, list_y) = at(&buffer, " alpha.rs  new  1");
+        let (rule_x, rule_y) = at(&buffer, "─ alpha.rs:4  new  ─");
+        assert!(rule_y > list_y + 5, "{rule_y} {list_y}");
+        assert_eq!(rule_x, list_x);
+        assert_eq!(buffer[(list_x - 1, rule_y)].symbol(), "├");
+        assert!(row_text(&buffer, rule_y).contains("─┤"));
+        assert!(app.popup_area.bottom() <= rule_y);
+        let (_, target) = at(&buffer, "› 4     foo();");
+        assert!(target > rule_y);
+        assert!(screen_text(&buffer).contains("  2 fn foo() {}"));
+    }
+
+    #[test]
+    fn tiny_terminals_show_the_list_only() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        let buffer = screen(&mut app, 40, 10);
+        let text = screen_text(&buffer);
+        assert!(text.contains(" alpha.rs  new  1"), "{text}");
+        assert!(!text.contains("alpha.rs:4"), "{text}");
+        assert!(!text.contains('›'), "{text}");
+        for (width, height) in [(39, 16), (60, 12), (12, 6), (5, 5), (4, 3), (1, 1)] {
+            screen(&mut app, width, height);
+            app.key(KeyCode::Char('j'));
+            screen(&mut app, width, height);
+            let nav = app.navigation.as_ref().unwrap();
+            if nav.viewport > 0 {
+                assert!(
+                    app.popup_rows.contains(&PopupRow::Result(nav.selected)),
+                    "{width}x{height}"
+                );
+            }
+        }
+        assert!(app.popup_navigation());
+    }
+
+    #[test]
+    fn mouse_selects_results_and_headers_and_ignores_the_preview() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        let buffer = screen(&mut app, 200, 50);
+        let start = std::time::Instant::now();
+        let x = app.popup_area.x + 4;
+        let selected = |app: &App| app.navigation.as_ref().unwrap().selected;
+        let row = list_row(&app, PopupRow::Result(2));
+        click(&mut app, x, row, start);
+        assert_eq!(selected(&app), 2);
+        let row = list_row(&app, PopupRow::Header { first: 1, count: 2 });
+        click(&mut app, x, row, start + std::time::Duration::from_secs(1));
+        assert_eq!(selected(&app), 1);
+        // The preview, the border and the coverage rows ignore clicks.
+        let (preview_x, preview_y) = at(&buffer, " alpha.rs:4  new ");
+        for (x, y) in [
+            (preview_x + 3, preview_y),
+            (preview_x + 3, preview_y + 4),
+            (app.popup_area.x - 1, app.popup_area.y),
+            (app.popup_area.x + 2, app.popup_area.y - 1),
+            (app.popup_area.x + 2, app.popup_area.bottom()),
+        ] {
+            click(&mut app, x, y, start + std::time::Duration::from_secs(2));
+            assert_eq!(selected(&app), 1, "{x},{y}");
+            assert!(app.popup_navigation());
+        }
+        // A header click never counts toward a double-click.
+        let header = list_row(&app, PopupRow::Header { first: 0, count: 1 });
+        let later = start + std::time::Duration::from_secs(3);
+        click(&mut app, x, header, later);
+        click(&mut app, x, header, later);
+        assert_eq!(selected(&app), 0);
+        assert!(app.popup_navigation());
+        // The wheel moves the selection by three, clamped.
+        app.mouse(
+            mouse_event(MouseEventKind::ScrollDown, x, app.popup_area.y),
+            later,
+        );
+        assert_eq!(selected(&app), 2);
+        app.mouse(
+            mouse_event(MouseEventKind::ScrollUp, x, app.popup_area.y),
+            later,
+        );
+        assert_eq!(selected(&app), 0);
+        // A double-click on a result opens it.
+        screen(&mut app, 200, 50);
+        let beta = list_row(&app, PopupRow::Result(1));
+        let open = start + std::time::Duration::from_secs(5);
+        click(&mut app, x, beta, open);
+        assert!(app.popup_navigation());
+        click(
+            &mut app,
+            x,
+            beta,
+            open + std::time::Duration::from_millis(100),
+        );
+        assert!(app.navigation.is_none());
+        assert_eq!(
+            app.preview.as_ref().unwrap().title.as_deref(),
+            Some("Captured new beta.rs")
+        );
+        assert_eq!(app.cursor.0, 4);
+        app.key_event(ctrl('o'));
+        assert!(app.popup_navigation());
+        assert_eq!(selected(&app), 1);
+        assert!(app.marks.iter().all(|marked| !marked));
+    }
+
+    #[test]
+    fn a_double_click_opens_a_first_result_whose_header_is_scrolled_away() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        references(&mut app);
+        // A 100x9 screen leaves two list rows: H0 R0 H1 R1 R2 scroll to R1 R2.
+        screen(&mut app, 100, 9);
+        app.key(KeyCode::Char('j'));
+        screen(&mut app, 100, 9);
+        app.key(KeyCode::Char('j'));
+        screen(&mut app, 100, 9);
+        assert_eq!(app.popup_rows, [PopupRow::Result(1), PopupRow::Result(2)]);
+        let (x, y) = (app.popup_area.x + 4, app.popup_area.y);
+        let start = std::time::Instant::now();
+        click(&mut app, x, y, start);
+        assert_eq!(app.navigation.as_ref().unwrap().selected, 1);
+        // Frames between the clicks keep the clicked row under the pointer.
+        screen(&mut app, 100, 9);
+        screen(&mut app, 100, 9);
+        assert_eq!(app.popup_rows, [PopupRow::Result(1), PopupRow::Result(2)]);
+        click(
+            &mut app,
+            x,
+            y,
+            start + std::time::Duration::from_millis(100),
+        );
+        assert!(app.navigation.is_none());
+        assert_eq!(
+            app.preview.as_ref().unwrap().title.as_deref(),
+            Some("Captured new beta.rs")
+        );
+        assert_eq!(app.cursor.0, 4);
+        // Keyboard selection still reveals the header of a group's first result.
+        app.key_event(ctrl('o'));
+        screen(&mut app, 100, 9);
+        app.key(KeyCode::Char('j'));
+        app.key(KeyCode::Char('k'));
+        screen(&mut app, 100, 9);
+        assert_eq!(
+            app.popup_rows,
+            [PopupRow::Header { first: 1, count: 2 }, PopupRow::Result(1)]
+        );
+    }
+
+    #[test]
+    fn empty_results_show_a_zero_count_dim_coverage_and_no_preview() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        popup(&mut app, " fn alpha_user() {", 4, "gr");
+        assert!(app.navigation.as_ref().unwrap().candidates.is_empty());
+        let buffer = screen(&mut app, 200, 50);
+        let text = screen_text(&buffer);
+        assert!(
+            text.contains(" References · alpha_user · 0 results "),
+            "{text}"
+        );
+        let (x, y) = at(&buffer, "Partial name/syntax");
+        assert_eq!(buffer[(x, y)].fg, app.theme.metrics);
+        assert!(text.contains("No results"), "{text}");
+        assert!(!text.contains('›'), "{text}");
+        assert!(!text.contains('┬'), "{text}");
+        assert!(app.popup_rows.is_empty());
+        let (x, y) = (app.popup_area.x, app.popup_area.y);
+        click(&mut app, x, y, std::time::Instant::now());
+        app.key(KeyCode::Enter);
+        assert!(app.popup_navigation());
+        app.key(KeyCode::Esc);
+        assert!(app.navigation.is_none());
+    }
+
+    #[test]
+    fn file_icons_are_off_by_default_and_saved_with_set_icons() {
+        assert!(!config::Config::default().appearance.icons);
+        assert!(
+            config::Config::parse("[appearance]\nicons = true\n")
+                .unwrap()
+                .appearance
+                .icons
+        );
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("config.toml");
+        let mut app = application(directory.path(), state.path());
+        app.config_path = Some(path.clone());
+        assert!(!app.icons);
+        references(&mut app);
+        let text = screen_text(&screen(&mut app, 200, 50));
+        assert!(text.contains("│ alpha.rs  new  1"), "{text}");
+        assert!(!text.contains('\u{e7a8}'));
+        run_command(&mut app, "set icons");
+        assert!(app.icons);
+        assert_eq!(app.status, "icons");
+        assert!(config::Config::load(Some(&path)).unwrap().appearance.icons);
+        let text = screen_text(&screen(&mut app, 200, 50));
+        assert!(text.contains("│ \u{e7a8} alpha.rs  new  1"), "{text}");
+        assert!(text.contains("│ \u{e7a8} beta.rs  new  2"), "{text}");
+        run_command(&mut app, "set noicons");
+        assert!(!app.icons);
+        assert!(!config::Config::load(Some(&path)).unwrap().appearance.icons);
+        assert!(!screen_text(&screen(&mut app, 200, 50)).contains('\u{e7a8}'));
+        // A failed save keeps the current setting.
+        app.config_path = Some(state.path().to_owned());
+        run_command(&mut app, "set icons");
+        assert!(!app.icons);
+        assert!(app.status.contains("Cannot save icons"), "{}", app.status);
+    }
+
+    #[test]
+    fn side_switching_requeries_and_redraws_the_popup() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        definitions(&mut app);
+        let side = |app: &mut App, side: source::ComparedSide| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while !app.navigation.as_ref().is_some_and(|nav| {
+                !nav.candidates.is_empty()
+                    && nav
+                        .candidates
+                        .iter()
+                        .all(|candidate| app.capture.catalog.sources[candidate.source].side == side)
+            }) {
+                app.poll_analysis();
+                assert!(std::time::Instant::now() < deadline, "worker timed out");
+                std::thread::yield_now();
+            }
+        };
+        app.key(KeyCode::Char('['));
+        side(&mut app, source::ComparedSide::Old);
+        let text = screen_text(&screen(&mut app, 200, 50));
+        assert!(text.contains(" Definitions · foo · 3 results "), "{text}");
+        assert!(text.contains(" alpha.rs  old  1"), "{text}");
+        assert!(text.contains(" alpha.rs:1  old "), "{text}");
+        assert!(text.contains("› 1 fn foo() {}"), "{text}");
+        app.key(KeyCode::Char(']'));
+        side(&mut app, source::ComparedSide::New);
+        let text = screen_text(&screen(&mut app, 200, 50));
+        assert!(text.contains(" alpha.rs:2  new "), "{text}");
+        app.key(KeyCode::Esc);
+        assert!(app.navigation.is_none());
+    }
+
+    #[test]
+    fn each_source_is_highlighted_once_while_the_popup_is_open() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path();
+        git_run(path, &["init", "-q"]);
+        git_run(path, &["config", "user.name", "Review Test"]);
+        git_run(path, &["config", "user.email", "review@example.invalid"]);
+        let calls = "    bar();\n".repeat(25);
+        std::fs::write(
+            path.join("many.rs"),
+            format!("fn bar() {{}}\nfn user() {{\n{calls}}}\n"),
+        )
+        .unwrap();
+        git_run(path, &["add", "."]);
+        git_run(path, &["commit", "-qm", "initial"]);
+        std::fs::write(
+            path.join("many.rs"),
+            format!("// many\nfn bar() {{}}\nfn user() {{\n{calls}}}\n"),
+        )
+        .unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(path, state.path());
+        popup(&mut app, " fn bar() {}", 4, "gr");
+        assert_eq!(app.navigation.as_ref().unwrap().candidates.len(), 25);
+        screen(&mut app, 200, 50);
+        assert_eq!((app.popup_views.builds, app.popup_views.cached()), (1, 1));
+        for _ in 0..20 {
+            app.key(KeyCode::Char('j'));
+            screen(&mut app, 200, 50);
+        }
+        assert_eq!(app.navigation.as_ref().unwrap().selected, 20);
+        assert_eq!((app.popup_views.builds, app.popup_views.cached()), (1, 1));
+        // A theme change drops the cache; the next frame rebuilds it once.
+        app.set_theme(theme::Theme::classic());
+        assert_eq!(app.popup_views.cached(), 0);
+        screen(&mut app, 200, 50);
+        screen(&mut app, 200, 50);
+        assert_eq!((app.popup_views.builds, app.popup_views.cached()), (2, 1));
+        // Opening a result ends navigation and drops the cache.
+        app.key(KeyCode::Enter);
+        assert!(app.navigation.is_none());
+        assert_eq!(app.popup_views.cached(), 0);
+        app.key_event(ctrl('o'));
+        screen(&mut app, 200, 50);
+        assert_eq!(app.popup_views.cached(), 1);
+        app.key(KeyCode::Esc);
+        assert_eq!(app.popup_views.cached(), 0);
     }
 }

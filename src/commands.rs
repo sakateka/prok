@@ -153,7 +153,14 @@ fn candidates(text: &str) -> (&str, &str, Vec<&'static str>) {
                 SETTINGS
                     .iter()
                     .map(|setting| setting.key)
-                    .chain(["wrap", "nowrap", "cursorline", "nocursorline"])
+                    .chain([
+                        "wrap",
+                        "nowrap",
+                        "cursorline",
+                        "nocursorline",
+                        "icons",
+                        "noicons",
+                    ])
                     .collect(),
             ),
         },
@@ -203,6 +210,12 @@ pub fn entries() -> Vec<Entry> {
                 entries.push(Entry {
                     text: text.into(),
                     summary: "save cursor line visibility",
+                });
+            }
+            for text in ["set icons", "set noicons"] {
+                entries.push(Entry {
+                    text: text.into(),
+                    summary: "save file icons in definition/reference results",
                 });
             }
             continue;
@@ -316,6 +329,13 @@ pub fn execute(app: &mut App, text: &str) {
             let enabled = argument == "cursorline";
             if save(app, "cursorline", toml_edit::value(enabled)) {
                 app.cursorline = enabled;
+                app.status = argument.into();
+            }
+        }
+        "set" if matches!(argument, "icons" | "noicons") => {
+            let enabled = argument == "icons";
+            if save(app, "icons", toml_edit::value(enabled)) {
+                app.icons = enabled;
                 app.status = argument.into();
             }
         }

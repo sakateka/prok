@@ -297,6 +297,7 @@ fn terminal_smoke() {
     let (acceptance, left, right) = acceptance_setup(&ctx);
     indexing(&ctx);
     cursor_and_mouse(&ctx);
+    rich_navigation_popup(&ctx);
     diff_status(&ctx);
     file_statistics(&ctx);
     marks_invalidation_and_compatibility(&ctx, &acceptance, left, right);
@@ -945,10 +946,10 @@ fn navigation_and_lifecycle(ctx: &mut Ctx) {
         session.send(b"\r");
         session.wait_text(&format!("Captured old {name}"));
         session.send(b"gd");
-        session.wait_text("Definitions candidates");
+        session.wait_text("Definitions · ");
         session.wait_text("1 results");
         session.send(b"\x0fgr");
-        session.wait_text("References candidates");
+        session.wait_text("References · ");
         session.wait_text("1 results");
         session.send(b"\x1b");
     }
@@ -958,9 +959,9 @@ fn navigation_and_lifecycle(ctx: &mut Ctx) {
         session.send(b"\r");
         session.wait_text(&format!("Captured old sample.{extension}"));
         session.send(b"gd");
-        session.wait_text("Definitions candidates");
+        session.wait_text("Definitions · ");
         session.send(b"\x0fgr");
-        session.wait_text("References candidates");
+        session.wait_text("References · ");
         session.wait_text("0 results");
         session.send(b"\x1b");
     }
@@ -1061,7 +1062,10 @@ fn config_and_keymaps(ctx: &Ctx) {
         origin,
         "legacy/Vim keys leaked into Emacs map"
     );
-    assert!(!session.text().contains("candidates for"));
+    assert!(
+        !session.text().contains("Definitions · ") && !session.text().contains("References · "),
+        "Vim gd/gr opened in the Emacs map"
+    );
     session.send(b"\x0e"); // C-n
     assert_eq!(cursor(&session), (origin.0 + 1, origin.1));
     session.send(b"\x10"); // C-p
@@ -1079,7 +1083,7 @@ fn config_and_keymaps(ctx: &Ctx) {
     session.send(b"\r");
     session.wait_text("Captured old target.rs");
     session.send(b"\x1b."); // M-.
-    session.wait_text("Definitions candidates");
+    session.wait_text("Definitions · ");
     session.send(b"\x1b,"); // M-,
     session.wait_text("Captured old target.rs");
     session.send(b"\x1b");
@@ -1156,11 +1160,11 @@ fn config_and_keymaps(ctx: &Ctx) {
     session.wait_text("Captured old target.rs");
     session.send(b"gd");
     assert!(
-        !session.text().contains("Definitions candidates"),
+        !session.text().contains("Definitions · "),
         "overridden gd binding survived"
     );
     session.send(b"gD");
-    session.wait_text("Definitions candidates");
+    session.wait_text("Definitions · ");
     session.send(b"x");
     session.wait_text("Files");
     assert!(!session.text().contains("┌Diff"));
@@ -1936,7 +1940,7 @@ fn cursor_and_mouse(ctx: &Ctx) {
     session.wait_text("new_symbol_03");
     let (x, y) = locate(&session, "new_symbol_03");
     session.send(&[click(x + 2, y), b"gd".to_vec()].concat());
-    session.wait_text("Definitions candidates for \"new_symbol_03\"");
+    session.wait_text("Definitions · new_symbol_03 · 1 result ");
     session.wait_text("1 results");
     session.send(b"\r");
     session.wait_text("Captured new a03.rs");
@@ -1969,12 +1973,12 @@ fn cursor_and_mouse(ctx: &Ctx) {
     session.send(b"gg0ww");
     assert_eq!(cursor(&session), origin);
     session.send(b"gd");
-    session.wait_text("Definitions candidates for \"new_symbol_03\"");
+    session.wait_text("Definitions · new_symbol_03 · 1 result ");
     session.send(b"\x0f");
     session.wait_text("Captured new a03.rs");
     assert_eq!(cursor(&session), origin, "back did not restore the cursor");
     session.send(b"[gd");
-    session.wait_text("Definitions candidates for \"old_symbol_03\"");
+    session.wait_text("Definitions · old_symbol_03 · 1 result ");
     session.send(b"\x0f");
     session.wait_text("Captured old a03.rs");
     // Wheel the preview while files hold focus, then move files to prove focus stayed.
@@ -2032,6 +2036,138 @@ fn cursor_and_mouse(ctx: &Ctx) {
     pty_passed(
         "R13 exact cursor navigation, file clicks, wheels, history, side switching, resize and read-only state",
     );
+}
+
+fn rich_navigation_popup(ctx: &Ctx) {
+    // Installed gd/gr popup: results grouped by file with highlighted lines and
+    // a preview that follows keyboard and mouse selection, wide and narrow.
+    let repo = ctx.root.join("rich-popup");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |words: &[&str]| ctx.git_in(&repo, words);
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Popup acceptance"]);
+    git(&["config", "user.email", "popup@example.invalid"]);
+    write(&repo.join("alpha.rs"), "fn rich_target() {}\n");
+    write(
+        &repo.join("beta.rs"),
+        "fn beta_user() {\n    rich_target();\n    rich_target();\n}\n",
+    );
+    write(
+        &repo.join("gamma.rs"),
+        "fn gamma_user() {\n    let value = 1;\n    rich_target();\n}\n",
+    );
+    git(&["add", "."]);
+    git(&["commit", "-qm", "popup fixture"]);
+    write(
+        &repo.join("alpha.rs"),
+        "fn rich_target() {}\nfn alpha_user() { rich_target(); }\n",
+    );
+    let repo_before = snapshot(&repo);
+    let state_before = ctx.state_snapshot();
+    let mut session = ctx.session_in(&repo, &["--", "HEAD"]);
+    session.wait_text("alpha.rs");
+    session.send(b"\r");
+    session.wait_text("+fn alpha_user() { rich_target(); }");
+    // Search puts the cursor on the definition; gr lists its references.
+    session.send(b"/rich_target\r");
+    session.send(b"gr");
+    session.wait_text(" References · rich_target · 4 results ");
+    session.wait_text(" gamma.rs  new  1");
+    let (alpha_x, alpha_y) = locate(&session, " alpha.rs  new  1");
+    let (beta_x, beta_y) = locate(&session, " beta.rs  new  2");
+    let (gamma_x, gamma_y) = locate(&session, " gamma.rs  new  1");
+    assert_eq!(
+        [(beta_x, beta_y), (gamma_x, gamma_y)],
+        [(alpha_x, alpha_y + 2), (alpha_x, alpha_y + 5)],
+        "{}",
+        session.text()
+    );
+    let lines = session.lines();
+    for (row, text) in [
+        (alpha_y + 1, "   2:19  fn alpha_user() { rich_target(); }"),
+        (beta_y + 1, "   2:5   rich_target();"),
+        (beta_y + 2, "   3:5   rich_target();"),
+        (gamma_y + 1, "   3:5   rich_target();"),
+    ] {
+        assert!(lines[row].contains(text), "{text:?}\n{}", session.text());
+    }
+    // Result lines keep review-classic syntax colors after dim locations.
+    assert_eq!(session.color(alpha_y + 1, alpha_x + 3), idx(6));
+    assert_eq!(
+        session.color(alpha_y + 1, alpha_x + "   2:19  ".len()),
+        idx(5),
+        "result line lost syntax highlighting"
+    );
+    // The preview beside the list marks the selected result's target row.
+    session.wait_text("› 2 fn alpha_user() { rich_target(); }");
+    let (preview_x, preview_y) = locate(&session, " alpha.rs:2  new ");
+    assert_eq!(preview_y, alpha_y, "{}", session.text());
+    assert!(preview_x > alpha_x + 40, "{}", session.text());
+    assert!(session.text().contains("  1 fn rich_target() {}"));
+    let (marker_x, marker_y) = locate(&session, "› 2 fn alpha_user()");
+    assert_eq!(session.background(marker_y, marker_x), rgb(40, 40, 40));
+    assert_eq!(
+        session.color(marker_y, marker_x + "› 2 ".chars().count()),
+        idx(5)
+    );
+    // j moves the selection and the preview follows.
+    session.send(b"j");
+    session.wait_text(" beta.rs:2  new ");
+    session.wait_text("› 2     rich_target();");
+    // A result click selects it; a header click selects the group's first.
+    session.send(&click(gamma_x + 4, gamma_y + 1));
+    session.wait_text(" gamma.rs:3  new ");
+    session.wait_text("› 3     rich_target();");
+    session.send(&click(beta_x + 4, beta_y));
+    session.wait_text(" beta.rs:2  new ");
+    // Clicks on the preview are ignored.
+    session.send(&click(preview_x + 4, preview_y + 2));
+    session.pump(0.5);
+    assert!(session.text().contains(" beta.rs:2  new "));
+    assert!(session.text().contains(" References · rich_target "));
+    // A double-click opens a result; back returns to the same popup.
+    session.send(&[click(beta_x + 4, beta_y + 2), click(beta_x + 4, beta_y + 2)].concat());
+    session.wait_text("Captured new beta.rs");
+    assert!(!session.text().contains("References · "));
+    session.send(b"\x0f");
+    session.wait_text(" References · rich_target · 4 results ");
+    session.wait_text(" beta.rs:3  new ");
+    // Side switching re-queries and redraws the popup.
+    session.send(b"[");
+    session.wait_text(" References · rich_target · 3 results ");
+    session.wait_text(" beta.rs  old  2");
+    session.send(b"]");
+    session.wait_text(" References · rich_target · 4 results ");
+    session.wait_text(" alpha.rs  new  1");
+    // Narrow terminals stack the preview below the list under a titled rule.
+    session.resize(40, 90);
+    session.wait_text("─ alpha.rs:2  new  ─");
+    let (list_x, list_y) = locate(&session, " alpha.rs  new  1");
+    let (rule_x, rule_y) = locate(&session, "─ alpha.rs:2  new  ─");
+    assert_eq!(rule_x, list_x, "{}", session.text());
+    assert!(rule_y > list_y + 5, "{}", session.text());
+    assert!(session.lines()[rule_y].contains("├─ alpha.rs:2"));
+    session.wait_text("› 2 fn alpha_user() { rich_target(); }");
+    for (rows, cols) in [(10, 40), (3, 8), (1, 1), (30, 140)] {
+        session.resize(rows, cols);
+    }
+    session.wait_text(" References · rich_target · 4 results ");
+    session.send(b"\x1b");
+    session.wait_text("+fn alpha_user() { rich_target(); }");
+    assert!(!session.text().contains("References · "));
+    session.send(b",q");
+    session.finish(0);
+    assert_same(
+        &repo_before,
+        &snapshot(&repo),
+        "rich popup changed repository bytes",
+    );
+    assert_same(
+        &state_before,
+        &ctx.state_snapshot(),
+        "rich popup changed review marks",
+    );
+    pty_passed("rich navigation popup");
 }
 
 fn diff_status(ctx: &Ctx) {
@@ -2928,7 +3064,9 @@ fn live_buffer_search(ctx: &Ctx) {
             session.text()
         );
     }
-    assert!(!session.text().contains("candidates"), "a popup opened");
+    for popup in ["candidates", "Definitions · ", "References · "] {
+        assert!(!session.text().contains(popup), "a popup opened");
+    }
     // The preview cursor already follows the first match while typing, and
     // that match is drawn as the current one.
     let typed = metrics(&session);
@@ -3306,9 +3444,9 @@ fn local_telemetry(ctx: &Ctx) {
         session.send(b"\x0f");
         session.wait_text(&format!("Captured old {file}"));
         session.send(b"gd");
-        session.wait_text("Definitions candidates");
+        session.wait_text("Definitions · ");
         session.send(b"\x0fgr");
-        session.wait_text("References candidates");
+        session.wait_text("References · ");
         session.wait_text("1 results");
         session.send(b"\x1b");
         session.send(b"\x1b");
@@ -3539,10 +3677,10 @@ fn keyboard_layouts(ctx: &Ctx) {
     session.send(b"\r");
     session.wait_text("Captured old");
     session.send("пв".as_bytes());
-    session.wait_text("Definitions candidates");
+    session.wait_text("Definitions · ");
     session.send(b"\x0f");
     session.send("пк".as_bytes());
-    session.wait_text("References candidates");
+    session.wait_text("References · ");
     session.send(b"\x1b");
     session.wait_text("Captured old");
     session.send(b"\x1b");

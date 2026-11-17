@@ -167,6 +167,18 @@ JSON. Navigation is syntax-based, so results are candidates rather than
 resolved bindings. Everything reads the compared revisions rather than your
 checkout, so the old side works too.
 
+`gd` and `gr` open their results in a floating window titled with the symbol
+and the result count. Results are grouped by file, each group under a header
+with the path, an `old`/`new` badge and its count, and each result shows its
+syntax-highlighted line with the symbol underlined. A highlighted preview of
+the selected result's file sits beside the list, or below it in narrow
+terminals, and follows the selection. `j` / `k`, the arrows, page keys or the
+mouse wheel select; a click selects a result (a click on a file header selects
+its first result), `Enter` or a double-click opens it, `Esc` returns and `[` /
+`]` search the old / new side. `:set icons` shows Nerd Font file icons before
+the file headers and `:set noicons` hides them; the setting is saved in the
+configuration.
+
 Highlighting covers the same languages plus TOML, Meson and Just through tree-sitter, and
 everything else bat supports through syntect. Systemd service files, YAML and
 service Jinja templates, C header templates, and Dockerfile variants are also
@@ -187,6 +199,7 @@ readline = true      # Ctrl-A/E/N/P and Alt-B/F in diffs
 colorscheme = "gruvbox-baby"
 cursorline = true     # underline the current file and diff row
 wrap = false          # wrap preview lines
+icons = false         # Nerd Font file icons in definition/reference results
 
 [keybindings]
 toggle_mark = "m"

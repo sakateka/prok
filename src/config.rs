@@ -45,6 +45,8 @@ pub struct Appearance {
     pub colorscheme: Option<String>,
     pub cursorline: bool,
     pub wrap: bool,
+    /// Nerd Font file icons in the gd/gr results popup.
+    pub icons: bool,
 }
 impl Default for Appearance {
     fn default() -> Self {
@@ -52,6 +54,7 @@ impl Default for Appearance {
             colorscheme: None,
             cursorline: true,
             wrap: false,
+            icons: false,
         }
     }
 }

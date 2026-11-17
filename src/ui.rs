@@ -1,4 +1,10 @@
-use crate::app::{App, Focus};
+use crate::app::{App, Focus, PopupRow};
+use crate::{
+    navigation::{Candidate, Operation},
+    preview::Preview,
+    source::{CapturedSource, ComparedSide},
+    theme::Theme,
+};
 use anyhow::Result;
 use crossterm::{
     event::{
@@ -11,10 +17,13 @@ use crossterm::{
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout, Rect},
+    buffer::Buffer,
+    layout::{Constraint, Direction, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Row, Table, Wrap},
+    widgets::{
+        Block, BorderType, Borders, Clear, List, ListItem, ListState, Paragraph, Row, Table, Wrap,
+    },
 };
 use std::{
     io,
@@ -283,6 +292,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     app.file_area = ratatui::layout::Rect::default();
     app.preview_area = ratatui::layout::Rect::default();
     app.popup_area = Rect::default();
+    app.popup_rows.clear();
+    if !app.popup_navigation() {
+        // Highlighted popup views live only while gd/gr results show.
+        app.popup_views.clear();
+    }
     let panels = Layout::default()
         .direction(Direction::Horizontal)
         .constraints(if app.preview.is_some() && !original {
@@ -674,132 +688,486 @@ fn draw_prompt(frame: &mut Frame, area: Rect, text: &str) -> usize {
     column
 }
 
-/// Definition and reference candidates overlay the retained review view.
+/// How the gd/gr popup shares its inner area between the list and the preview.
+#[derive(Clone, Copy, PartialEq)]
+enum PopupSplit {
+    ListOnly,
+    /// List left, preview right of a vertical rule.
+    Side,
+    /// List on top, preview below a rule row that carries its title.
+    Stacked,
+}
+
+/// Emphasis of the navigated symbol in result rows and the preview.
+fn symbol_emphasis() -> Modifier {
+    Modifier::BOLD | Modifier::UNDERLINED
+}
+
+/// Zero-based scalar columns of the candidate's symbol.
+fn symbol_columns(candidate: &Candidate) -> std::ops::Range<usize> {
+    let col = candidate.tag.col as usize;
+    col..col.saturating_add(candidate.tag.len as usize)
+}
+
+fn digits(value: u64) -> usize {
+    value.checked_ilog10().map_or(1, |log| log as usize + 1)
+}
+
+/// Replace a border line cell with a junction where an inner rule meets it.
+fn junction(buffer: &mut Buffer, (x, y): (u16, u16), line: &str, joint: &str) {
+    if buffer.area.contains(Position::new(x, y)) && buffer[(x, y)].symbol() == line {
+        buffer[(x, y)].set_symbol(joint);
+    }
+}
+
+/// Nerd Font file icon by extension for gd/gr popup file headers.
+fn file_icon(path: &[u8]) -> &'static str {
+    let name = path.rsplit(|byte| *byte == b'/').next().unwrap_or(path);
+    let name = String::from_utf8_lossy(name).to_lowercase();
+    match name.rsplit_once('.').map_or("", |(_, extension)| extension) {
+        "rs" => "\u{e7a8}",
+        "c" | "h" => "\u{e61e}",
+        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "\u{e61d}",
+        "go" => "\u{e627}",
+        "zig" => "\u{e6a9}",
+        "py" | "pyi" => "\u{e606}",
+        "sh" | "bash" | "zsh" => "\u{e795}",
+        "yaml" | "yml" => "\u{e6a8}",
+        "json" => "\u{e60b}",
+        "toml" => "\u{e6b2}",
+        "md" | "markdown" => "\u{e609}",
+        _ => "\u{f15b}",
+    }
+}
+
+/// A small colored `old`/`new` badge in the theme's removed/added tones.
+fn side_badge(side: ComparedSide, theme: &Theme) -> Span<'static> {
+    let (fg, bg) = match side {
+        ComparedSide::Old => (theme.removed_fg, theme.removed_bg),
+        ComparedSide::New => (theme.added_fg, theme.added_bg),
+    };
+    Span::styled(
+        format!(" {} ", side.label()),
+        Style::default().fg(fg).bg(bg),
+    )
+}
+
+/// ` Definitions · foo · 3 results `; the symbol is omitted when unknown.
+fn popup_title(nav: &crate::app::Navigation) -> String {
+    let operation = if nav.operation == Operation::References {
+        "References"
+    } else {
+        "Definitions"
+    };
+    let results = match nav.candidates.len() {
+        1 => "1 result".to_owned(),
+        count => format!("{count} results"),
+    };
+    let symbol = crate::app::candidate_field(&nav.query);
+    if symbol.is_empty() {
+        format!(" {operation} · {results} ")
+    } else {
+        format!(" {operation} · {symbol} · {results} ")
+    }
+}
+
+/// Key hints for the popup's bottom border, from the active bindings.
+fn popup_footer(bindings: &crate::keybindings::Bindings) -> String {
+    use crate::keybindings::Action::*;
+    let pair = |first, second| {
+        let (first, second) = (bindings.short_label(first), bindings.short_label(second));
+        if first.is_empty() || second.is_empty() {
+            first + &second
+        } else {
+            format!("{first}/{second}")
+        }
+    };
+    let hints = [
+        (bindings.short_label(OpenDiffView), "open"),
+        (bindings.short_label(CloseDiffView), "back"),
+        (pair(CursorDown, CursorUp), "select"),
+        (pair(OldSide, NewSide), "old/new"),
+    ];
+    let hints: Vec<_> = hints
+        .iter()
+        .filter(|(keys, _)| !keys.is_empty())
+        .map(|(keys, text)| format!("{keys} {text}"))
+        .collect();
+    format!(" {} ", hints.join(" · "))
+}
+
+/// A file group header: optional icon, accented path, side badge and count.
+fn popup_header(
+    source: &CapturedSource,
+    count: usize,
+    icons: bool,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let accent = Style::default().fg(theme.hunk);
+    let icon = if icons {
+        format!("{} ", file_icon(&source.path))
+    } else {
+        String::new()
+    };
+    let badge = side_badge(source.side, theme);
+    let count = count.to_string();
+    // Long paths yield space in the middle, so the badge and count stay visible.
+    let fixed = 1 + icon.width() + 1 + badge.width() + 1 + count.width();
+    let path = clip_name(
+        &crate::app::candidate_field(&crate::git::visible_bytes(&source.path)),
+        width.saturating_sub(fixed),
+    );
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(icon, accent),
+        Span::styled(path, accent.add_modifier(Modifier::BOLD)),
+        Span::raw(" "),
+        badge,
+        Span::raw(" "),
+        Span::styled(count, Style::default().fg(theme.metrics)),
+    ])
+}
+
+/// The candidate's highlighted source line from its captured view, leading
+/// whitespace trimmed and the symbol emphasized, built up to `width` cells.
+fn popup_code(view: &Preview, candidate: &Candidate, width: usize) -> Option<Vec<Span<'static>>> {
+    let row = (candidate.tag.line as usize).checked_sub(1)?;
+    let line = view.lines.get(row)?;
+    let cells = view.cells.get(row);
+    let symbol = symbol_columns(candidate);
+    let mut spans = Vec::new();
+    let (mut cell, mut used) = (0, 0);
+    // Source view spans are single graphemes; each starts at its first cell.
+    for span in &line.spans {
+        let size = span.width();
+        let scalar = cells.and_then(|cells| cells.get(cell)).copied().flatten();
+        cell += size;
+        if spans.is_empty() && span.content.chars().all(char::is_whitespace) {
+            continue;
+        }
+        if used >= width {
+            break;
+        }
+        let mut style = span.style;
+        if scalar.is_some_and(|scalar| symbol.contains(&scalar)) {
+            style = style.add_modifier(symbol_emphasis());
+        }
+        spans.push(Span::styled(span.content.clone(), style));
+        used += size;
+    }
+    Some(spans)
+}
+
+/// One result row: dim `line:col`, then the highlighted source line.
+fn popup_result(
+    view: Option<&Preview>,
+    candidate: &Candidate,
+    location_width: usize,
+    width: usize,
+    theme: &Theme,
+) -> Line<'static> {
+    let location = format!(
+        "{}:{}",
+        candidate.tag.line,
+        u64::from(candidate.tag.col) + 1
+    );
+    let mut spans = vec![
+        Span::raw("   "),
+        Span::styled(
+            format!("{location:<location_width$}"),
+            Style::default().fg(theme.metrics),
+        ),
+        Span::raw("  "),
+    ];
+    let budget = width.saturating_sub(5 + location_width);
+    match view.and_then(|view| popup_code(view, candidate, budget)) {
+        Some(code) => spans.extend(code),
+        None => spans.push(Span::raw(crate::app::candidate_field(
+            candidate
+                .tag
+                .context
+                .as_deref()
+                .unwrap_or(&candidate.tag.name),
+        ))),
+    }
+    Line::from(spans)
+}
+
+/// The selected result's captured file around the target row: dim line
+/// numbers, the target row marked with a gutter sign and a subtle
+/// background, and the symbol emphasized. `ruled` draws the title row as a
+/// horizontal rule under a stacked list.
+fn draw_popup_preview(
+    frame: &mut Frame,
+    area: Rect,
+    ruled: bool,
+    (source, candidate): (&CapturedSource, &Candidate),
+    view: Option<&Preview>,
+    theme: &Theme,
+) {
+    if area.width == 0 || area.height == 0 {
+        return;
+    }
+    let rule = Style::default().fg(theme.border_focused);
+    let badge = side_badge(source.side, theme);
+    let fixed = 2 + usize::from(ruled) + badge.width() + 1;
+    let location = clip_name(
+        &format!(
+            "{}:{}",
+            crate::app::candidate_field(&crate::git::visible_bytes(&source.path)),
+            candidate.tag.line
+        ),
+        (area.width as usize).saturating_sub(fixed),
+    );
+    let mut title = Vec::new();
+    if ruled {
+        title.push(Span::styled("─", rule));
+    }
+    title.extend([
+        Span::raw(" "),
+        Span::styled(
+            location,
+            Style::default().fg(theme.hunk).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(" "),
+        badge,
+        Span::raw(" "),
+    ]);
+    if ruled {
+        let used: usize = title.iter().map(Span::width).sum();
+        title.push(Span::styled(
+            "─".repeat((area.width as usize).saturating_sub(used)),
+            rule,
+        ));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(title)),
+        Rect::new(area.x, area.y, area.width, 1),
+    );
+    let code = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+    let height = code.height as usize;
+    let target = (candidate.tag.line as usize).saturating_sub(1);
+    if height == 0 {
+        return;
+    }
+    let Some(view) = view.filter(|view| target < view.lines.len()) else {
+        frame.render_widget(
+            Paragraph::new("Preview unavailable: the target row is not retained")
+                .style(Style::default().fg(theme.metrics)),
+            Rect::new(code.x, code.y, code.width, 1),
+        );
+        return;
+    };
+    // Center the target; near the end of the file, fill the pane from above.
+    let top = target
+        .saturating_sub((height - 1) / 2)
+        .min(view.lines.len().saturating_sub(height));
+    let bottom = (top + height).min(view.lines.len());
+    let number_width = digits(bottom as u64);
+    let width = (code.width as usize).saturating_sub(number_width + 3);
+    let symbol = symbol_columns(candidate);
+    let cells = view.cells.get(target);
+    let in_symbol = |cell: usize| {
+        cells
+            .and_then(|cells| cells.get(cell))
+            .copied()
+            .flatten()
+            .is_some_and(|scalar| symbol.contains(&scalar))
+    };
+    // Scroll right only when the symbol would otherwise be clipped.
+    let left = cells
+        .and_then(|cells| {
+            let start = (0..cells.len()).find(|cell| in_symbol(*cell))?;
+            let end = (0..cells.len()).rfind(|cell| in_symbol(*cell))? + 1;
+            (end > width).then(|| start.saturating_sub(width / 4))
+        })
+        .unwrap_or(0);
+    let marker = Style::default().fg(theme.hunk).add_modifier(Modifier::BOLD);
+    let dim = Style::default().fg(theme.metrics);
+    for (offset, mut line) in view
+        .visible(top, left, bottom - top, width)
+        .into_iter()
+        .enumerate()
+    {
+        let row = top + offset;
+        let is_target = row == target;
+        if is_target {
+            let mut cell = left;
+            for span in &mut line.spans {
+                if in_symbol(cell) {
+                    span.style = span.style.add_modifier(symbol_emphasis());
+                }
+                cell += span.width();
+            }
+        }
+        let mut spans = vec![
+            Span::styled(if is_target { "› " } else { "  " }, marker),
+            Span::styled(format!("{:>number_width$} ", row + 1), dim),
+        ];
+        spans.extend(line.spans);
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(if is_target {
+                Style::default().bg(theme.target_line)
+            } else {
+                Style::default()
+            }),
+            Rect::new(code.x, code.y + offset as u16, code.width, 1),
+        );
+    }
+}
+
+/// Definition and reference results overlay the retained review view: one
+/// rounded window with results grouped by file and a highlighted preview of
+/// the selected result beside (wide) or below (narrow) the list.
 fn draw_navigation_popup(frame: &mut Frame, app: &mut App) {
     let screen = frame.area();
     let bordered = screen.width >= 5 && screen.height >= 5;
-    let width = if bordered {
-        screen.width.saturating_sub(2).min(100)
+    let area = if bordered {
+        let width = ((u32::from(screen.width) * 9 / 10) as u16).clamp(3, 160);
+        let height = ((u32::from(screen.height) * 7 / 10) as u16).max(3);
+        Rect::new(
+            screen.x + (screen.width - width) / 2,
+            screen.y + (screen.height - height) / 2,
+            width,
+            height,
+        )
     } else {
-        screen.width
+        screen
     };
-    let height = if bordered {
-        let maximum = (u32::from(screen.height) * 70 / 100) as u16;
-        let minimum = (u32::from(screen.height) * 50 / 100) as u16;
-        let content = app
-            .navigation
-            .as_ref()
-            .unwrap()
-            .candidates
-            .len()
-            .saturating_add(4);
-        let desired = u16::try_from(content).unwrap_or(u16::MAX);
-        desired.max(minimum).min(maximum.max(3))
+    let theme = app.theme;
+    let rule = Style::default().fg(theme.border_focused);
+    let nav = app.navigation.as_ref().expect("popup navigation");
+    let block = if bordered {
+        Block::bordered()
+            .border_type(BorderType::Rounded)
+            .border_style(rule)
+            .title(popup_title(nav))
+            .title_bottom(popup_footer(&app.bindings))
     } else {
-        screen.height
+        Block::default()
     };
-    let area = Rect::new(
-        screen.x + (screen.width - width) / 2,
-        screen.y + (screen.height - height) / 2,
-        width,
-        height,
-    );
-    let footer = format!(
-        " {} open · {} back · ↑/↓ select ",
-        app.bindings.label(crate::keybindings::Action::OpenDiffView),
-        app.bindings
-            .label(crate::keybindings::Action::CloseDiffView)
-    );
-    let nav = app.navigation.as_mut().expect("popup navigation");
-    let title = format!(
-        " {:?} candidates for {:?} — {} results ",
-        nav.operation,
-        nav.query,
-        nav.candidates.len()
-    );
-    let block = Block::default()
-        .borders(if bordered {
-            Borders::ALL
-        } else {
-            Borders::NONE
-        })
-        .border_style(Style::default().fg(app.theme.border_focused))
-        .title(if bordered { title } else { String::new() })
-        .title_bottom(if bordered { footer } else { String::new() });
     let inner = block.inner(area);
-    // Reserve space for coverage even when there are no results. In a short
-    // popup retain one selectable row whenever there is room for both.
-    let coverage_rows = if inner.height <= 1 {
-        inner.height
-    } else if nav.candidates.is_empty() {
-        inner.height.min(2)
-    } else {
-        inner.height.saturating_sub(1).min(2)
-    };
-    let list_area = Rect::new(
-        inner.x,
-        inner.y,
-        inner.width,
-        inner.height.saturating_sub(coverage_rows),
-    );
-    let coverage_area = Rect::new(inner.x, list_area.bottom(), inner.width, coverage_rows);
-    app.popup_area = list_area;
-    nav.viewport = list_area.height as usize;
-    if nav.selected < nav.scroll {
-        nav.scroll = nav.selected;
-    }
-    if nav.viewport > 0 && nav.selected >= nav.scroll + nav.viewport {
-        nav.scroll = nav.selected + 1 - nav.viewport;
-    }
-    nav.scroll = nav
-        .scroll
-        .min(nav.candidates.len().saturating_sub(nav.viewport.max(1)));
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
+    let split = if nav.candidates.is_empty() || inner.height < 12 || inner.width < 40 {
+        PopupSplit::ListOnly
+    } else if inner.width >= 100 {
+        PopupSplit::Side
+    } else {
+        PopupSplit::Stacked
+    };
+    let (list, preview) = match split {
+        PopupSplit::ListOnly => (inner, None),
+        PopupSplit::Side => {
+            let width = inner.width * 2 / 5;
+            let x = inner.x + width;
+            let buffer = frame.buffer_mut();
+            for y in inner.y..inner.bottom() {
+                buffer[(x, y)].set_symbol("│").set_style(rule);
+            }
+            junction(buffer, (x, area.y), "─", "┬");
+            junction(buffer, (x, area.bottom() - 1), "─", "┴");
+            (
+                Rect::new(inner.x, inner.y, width, inner.height),
+                Some(Rect::new(
+                    x + 1,
+                    inner.y,
+                    inner.right() - x - 1,
+                    inner.height,
+                )),
+            )
+        }
+        PopupSplit::Stacked => {
+            let height = inner.height / 2;
+            let y = inner.y + height;
+            let buffer = frame.buffer_mut();
+            junction(buffer, (area.x, y), "│", "├");
+            junction(buffer, (area.right() - 1, y), "│", "┤");
+            (
+                Rect::new(inner.x, inner.y, inner.width, height),
+                Some(Rect::new(inner.x, y, inner.width, inner.bottom() - y)),
+            )
+        }
+    };
+    let empty = nav.candidates.is_empty();
     let coverage = if nav.coverage.is_empty() {
         "Searching…".to_owned()
-    } else if nav.candidates.is_empty() {
+    } else if empty {
         format!("{} · No results", nav.coverage)
     } else {
         nav.coverage.clone()
     };
+    // Reserve space for coverage even when there are no results. In a short
+    // popup retain one selectable row whenever there is room for both;
+    // without results the wrapped coverage may take the whole list.
+    let coverage_rows = if list.height <= 1 {
+        list.height
+    } else if empty {
+        let wanted = coverage.width().div_ceil(usize::from(list.width.max(1))) + 1;
+        list.height
+            .min(u16::try_from(wanted).unwrap_or(u16::MAX).max(2))
+    } else {
+        list.height.saturating_sub(1).min(2)
+    };
+    let rows_area = Rect::new(list.x, list.y, list.width, list.height - coverage_rows);
     frame.render_widget(
         Paragraph::new(coverage)
             .wrap(Wrap { trim: false })
-            .style(Style::default().fg(app.theme.metrics)),
-        coverage_area,
+            .style(Style::default().fg(theme.metrics)),
+        Rect::new(list.x, rows_area.bottom(), list.width, coverage_rows),
     );
-    for (index, candidate) in nav
+    app.popup_area = rows_area;
+    app.layout_popup(rows_area.height as usize);
+    let nav = app.navigation.as_ref().expect("popup navigation");
+    let catalog = &app.capture.catalog;
+    let views = &mut app.popup_views;
+    let width = rows_area.width as usize;
+    let location_width = nav
         .candidates
         .iter()
-        .enumerate()
-        .skip(nav.scroll)
-        .take(nav.viewport)
+        .map(|candidate| {
+            digits(candidate.tag.line.into()) + 1 + digits(u64::from(candidate.tag.col) + 1)
+        })
+        .max()
+        .unwrap_or(0);
+    for (offset, row) in app.popup_rows.iter().enumerate() {
+        let row_area = Rect::new(rows_area.x, rows_area.y + offset as u16, rows_area.width, 1);
+        match *row {
+            PopupRow::Header { first, count } => {
+                let source = &catalog.sources[nav.candidates[first].source];
+                frame.render_widget(
+                    Paragraph::new(popup_header(source, count, app.icons, width, &theme)),
+                    row_area,
+                );
+            }
+            PopupRow::Result(index) => {
+                let candidate = &nav.candidates[index];
+                let view = views.get(catalog, candidate.source, &theme);
+                frame.render_widget(
+                    Paragraph::new(popup_result(view, candidate, location_width, width, &theme))
+                        .style(if index == nav.selected {
+                            theme.selection
+                        } else {
+                            Style::default()
+                        }),
+                    row_area,
+                );
+            }
+        }
+    }
+    if let Some(pane) = preview
+        && let Some(candidate) = nav.candidates.get(nav.selected)
     {
-        let source = &app.capture.catalog.sources[candidate.source];
-        let text = format!(
-            "{} {} {}:{}:{} {} {}",
-            if index == nav.selected { ">" } else { " " },
-            source.side.label(),
-            crate::app::candidate_field(&crate::git::visible_bytes(&source.path)),
-            candidate.tag.line,
-            candidate.tag.col + 1,
-            crate::app::candidate_field(&candidate.tag.name),
-            crate::app::candidate_field(candidate.tag.context.as_deref().unwrap_or(""))
-        );
-        let style = if index == nav.selected {
-            app.theme.selection
-        } else {
-            Style::default()
-        };
-        frame.render_widget(
-            Paragraph::new(text).style(style),
-            Rect::new(
-                inner.x,
-                list_area.y + (index - nav.scroll) as u16,
-                list_area.width,
-                1,
-            ),
+        let source = &catalog.sources[candidate.source];
+        let view = views.get(catalog, candidate.source, &theme);
+        draw_popup_preview(
+            frame,
+            pane,
+            split == PopupSplit::Stacked,
+            (source, candidate),
+            view,
+            &theme,
         );
     }
 }
