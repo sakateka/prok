@@ -294,6 +294,7 @@ fn terminal_smoke() {
     marks_invalidation_and_compatibility(&ctx, &acceptance, left, right);
     comments(&ctx);
     visual_selection(&ctx);
+    live_buffer_search(&ctx);
     switch_file_diffs(&ctx);
     local_telemetry(&ctx);
     keyboard_layouts(&ctx);
@@ -412,7 +413,7 @@ fn colors_themes_and_command_line(ctx: &mut Ctx) {
     assert_token(&session, "43", idx(3));
     assert_token(&session, "true", idx(5));
     session.send(b"\x1b");
-    session.send(b"/service\r");
+    session.send(b"g/service\r");
     session.wait_text("Search candidates");
     session.send(b"\r");
     session.wait_text("Captured old colors.yaml");
@@ -686,7 +687,7 @@ fn colors_themes_and_command_line(ctx: &mut Ctx) {
     );
     let mut session = ctx.default_session();
     session.wait_text("Files");
-    session.send(b"/caller\r");
+    session.send(b"g/caller\r");
     session.wait_text("Search candidates");
     session.send(b"\r");
     session.wait_text("Captured ");
@@ -729,7 +730,7 @@ fn colors_themes_and_command_line(ctx: &mut Ctx) {
         );
     }
     session.send(b"\x1b");
-    session.send(b"/service\r");
+    session.send(b"g/service\r");
     session.wait_text("Search candidates");
     session.send(b"\r");
     session.wait_text("Captured old colors.yaml");
@@ -931,7 +932,7 @@ fn navigation_and_lifecycle(ctx: &mut Ctx) {
     session.wait_text("Files");
     for name in FIXTURE_NAMES {
         let symbol = format!("navtarget_{}_end", name.rsplit('.').next().unwrap());
-        session.send(format!("/{symbol}\r").as_bytes());
+        session.send(format!("g/{symbol}\r").as_bytes());
         session.wait_text("2 results");
         session.send(b"\r");
         session.wait_text(&format!("Captured old {name}"));
@@ -944,7 +945,7 @@ fn navigation_and_lifecycle(ctx: &mut Ctx) {
         session.send(b"\x1b");
     }
     for extension in ["yaml", "json"] {
-        session.send(format!("/navport_{extension}\r").as_bytes());
+        session.send(format!("g/navport_{extension}\r").as_bytes());
         session.wait_text("Search candidates");
         session.send(b"\r");
         session.wait_text(&format!("Captured old sample.{extension}"));
@@ -959,7 +960,7 @@ fn navigation_and_lifecycle(ctx: &mut Ctx) {
     session.wait_text("界");
     session.send(&[b"\x1b[C".repeat(20), b"\x1b[D".repeat(5)].concat());
     session.send(b"\x1b");
-    session.send(b"/");
+    session.send(b"g/");
     session.send(b"main_target\r");
     session.wait_text("results");
     session.send(b"\r");
@@ -1003,7 +1004,7 @@ fn navigation_and_lifecycle(ctx: &mut Ctx) {
             );
             if scenario == "worker-panic" {
                 session.wait_text("Files");
-                session.send(b"/\r");
+                session.send(b"g/\r");
                 session.wait_text("Analysis failed");
                 assert!(
                     session.termios() != session.original,
@@ -1141,7 +1142,7 @@ fn config_and_keymaps(ctx: &Ctx) {
         origin.0 + 1,
         "overridden action retained its readline alias"
     );
-    session.send(b"/main_target\r");
+    session.send(b"g/main_target\r");
     session.wait_text("Search candidates");
     session.send(b"\r");
     session.wait_text("Captured old target.rs");
@@ -1342,7 +1343,7 @@ fn documentation(ctx: &Ctx) {
     for dismiss in [b"q", b"\x1b", b"\x0f"] {
         let mut session = ctx.default_session();
         session.wait_text("Files");
-        session.send(b"/main_target\r");
+        session.send(b"g/main_target\r");
         session.wait_text("Search candidates");
         session.send(b"K");
         session.wait_text("Captured terminal documentation.");
@@ -1358,7 +1359,7 @@ fn documentation(ctx: &Ctx) {
         session.wait_text("Function documentation");
         session.send(b"q");
         session.wait_text("Captured old target.rs");
-        session.send(b"/caller\r");
+        session.send(b"g/caller\r");
         session.wait_text("Search candidates");
         session.send(b"\r");
         session.wait_text("Captured old caller.rs");
@@ -1373,7 +1374,7 @@ fn documentation(ctx: &Ctx) {
     }
     let mut session = ctx.default_session();
     session.wait_text("Files");
-    session.send(b"/docs_caller\r");
+    session.send(b"g/docs_caller\r");
     session.wait_text("Search candidates");
     session.send(b"\r");
     session.wait_text("Captured old docs.rs");
@@ -1405,7 +1406,11 @@ fn documentation(ctx: &Ctx) {
             assert!(help.contains(&format!("show_documentation: {shown}\n")));
             let mut session = ctx.session(&["--config", config, "--", "HEAD"]);
             session.wait_text("Files");
-            session.send(b"/main_target\r");
+            session.send(if style == "vim" {
+                b"g/main_target\r".as_slice()
+            } else {
+                b"/main_target\r"
+            });
             session.wait_text("Search candidates");
             let origin = session.text();
             session.send(b"K");
@@ -1447,7 +1452,7 @@ fn previews(ctx: &Ctx) {
     for (target_row, name) in [(1i64, "start"), (50, "middle"), (99, "end")] {
         let mut session = ctx.default_session();
         session.wait_text("Files");
-        session.send(b"/centered_caller\r");
+        session.send(b"g/centered_caller\r");
         session.wait_text("Search candidates");
         session.send(b"\r");
         session.wait_text("Captured old centered.rs");
@@ -1498,7 +1503,7 @@ fn previews(ctx: &Ctx) {
         for dismiss in [b"q", b"\x1b", b"\x0f"] {
             let mut session = ctx.default_session();
             session.wait_text("Files");
-            session.send(b"/preview_caller\r");
+            session.send(b"g/preview_caller\r");
             session.wait_text("Search candidates");
             session.send(b"\r");
             session.wait_text("Captured old preview.rs");
@@ -1520,7 +1525,7 @@ fn previews(ctx: &Ctx) {
     }
     let mut session = ctx.default_session();
     session.wait_text("Files");
-    session.send(b"/preview_ambiguous_caller\r");
+    session.send(b"g/preview_ambiguous_caller\r");
     session.wait_text("Search candidates");
     session.send(b"\r");
     session.wait_text("Captured old preview.rs");
@@ -1563,7 +1568,11 @@ fn previews(ctx: &Ctx) {
             assert!(help.contains(&format!("preview_definition: {shown}\n")));
             let mut session = ctx.session(&["--config", config, "--", "HEAD"]);
             session.wait_text("Files");
-            session.send(b"/PreviewType\r");
+            session.send(if style == "vim" {
+                b"g/PreviewType\r".as_slice()
+            } else {
+                b"/PreviewType\r"
+            });
             session.wait_text("Search candidates");
             let origin = view(&session);
             session.send(b"P");
@@ -1588,7 +1597,7 @@ fn previews(ctx: &Ctx) {
     std::fs::remove_file(&preview_config).unwrap();
     let mut session = ctx.default_session();
     session.wait_text("Files");
-    session.send(b"/preview_variable\r");
+    session.send(b"g/preview_variable\r");
     session.wait_text("Search candidates");
     session.send(b"P");
     session.wait_text("Preview unavailable");
@@ -1616,7 +1625,7 @@ fn quitting(ctx: &Ctx) {
         let mut session = ctx.default_session();
         session.wait_text("Files");
         if source_view {
-            session.send(b"/main_target\r");
+            session.send(b"g/main_target\r");
             session.wait_text("Search candidates");
             session.send(b"\r");
             session.wait_text("Captured old target.rs");
@@ -1658,7 +1667,7 @@ fn quitting(ctx: &Ctx) {
                 session.wait_text("Diff");
             }
             "candidates" | "source" => {
-                session.send(b"/main_target\r");
+                session.send(b"g/main_target\r");
                 session.wait_text("Search candidates");
                 if context == "source" {
                     session.send(b"\r");
@@ -1666,7 +1675,7 @@ fn quitting(ctx: &Ctx) {
                 }
             }
             "query" => {
-                session.send(b"/main");
+                session.send(b"g/main");
                 session.wait_text("Search/outline: main");
             }
             "help" => {
@@ -1796,7 +1805,7 @@ pub fn invoke(worker: Worker) -> u32 {
     let index_state_before = ctx.state_snapshot();
     let mut session = ctx.session_in(&indexing_repo, &["--", "HEAD", "--", "caller.rs"]);
     closed(&mut session);
-    session.send(b"/adapt\r");
+    session.send(b"g/adapt\r");
     session.wait_text("4 results"); // trait declaration and impl, on both sides
     session.send(b"\r");
     session.wait_text("Captured old zzz-traits.rs");
@@ -1832,7 +1841,7 @@ pub fn invoke(worker: Worker) -> u32 {
         ("local_value", "local_value);"),
         ("convert_value", "convert_value::<u32>"),
     ] {
-        session.send(format!("/{symbol}\r").as_bytes());
+        session.send(format!("g/{symbol}\r").as_bytes());
         session.wait_text("2 results");
         session.send(b"\r");
         session.wait_text("Captured old zzz-traits.rs");
@@ -2369,7 +2378,7 @@ fn marks_invalidation_and_compatibility(ctx: &Ctx, acceptance: &Path, left: &str
             let saved_before = ctx.state_snapshot();
             session.send(b"m");
             session.wait_text("Marks are unavailable");
-            session.send(b"/");
+            session.send(b"g/");
             session.wait_text("Navigation unavailable");
             assert!(
                 !session.text().contains("Search/outline:"),
@@ -2837,6 +2846,175 @@ fn visual_selection(ctx: &Ctx) {
     pty_passed("visual selection and copy");
 }
 
+/// The preview's `row:col` cursor metrics.
+fn metrics(session: &Session) -> String {
+    let (_, line) = find_line(session, " lines  ");
+    line.split(" lines  ")
+        .nth(1)
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+fn live_buffer_search(ctx: &Ctx) {
+    // Story 30: `/` searches the open diff as you type, like Vim's incsearch.
+    let repo = ctx.root.join("live-search");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |words: &[&str]| ctx.git_in(&repo, words);
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Search acceptance"]);
+    git(&["config", "user.email", "search@example.invalid"]);
+    let file = repo.join("a.txt");
+    write(&file, "alpha\nbeta\ngamma\ndelta\n");
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    write(&file, "alpha needle\nbeta\nNeedle gamma\ndelta needle\n");
+    let before = snapshot(&repo);
+    let state = ctx.state_snapshot();
+    // The default theme draws search matches with a black foreground.
+    let config = ctx.root.join("live-search.toml");
+    write(&config, "[appearance]\ncolorscheme = \"gruvbox-baby\"\n");
+    let config = path_str(&config);
+    let highlight = rgb(0, 0, 0);
+    let at = |session: &Session, row_text: &str, token: &str| {
+        let (column, row) = locate(session, row_text);
+        (
+            row as i64,
+            (column + char_index(row_text, token).unwrap()) as i64,
+        )
+    };
+
+    let mut session = ctx.session_in(&repo, &["--config", config, "--", "HEAD"]);
+    session.wait_text("Files");
+    session.send(b"\r");
+    session.wait_text("+delta needle");
+    let opened = metrics(&session);
+    session.send(b"/nee");
+    assert!(
+        status_row(&session).starts_with("/nee   1/3"),
+        "{}",
+        session.text()
+    );
+    assert_eq!(cursor(&session), (28, 4), "prompt does not own the cursor");
+    for (row_text, token) in [
+        ("+alpha needle", "needle"),
+        ("+Needle gamma", "Needle"),
+        ("+delta needle", "needle"),
+    ] {
+        assert_eq!(
+            token_color(&session, row_text, token),
+            highlight,
+            "{row_text}\n{}",
+            session.text()
+        );
+    }
+    assert!(!session.text().contains("candidates"), "a popup opened");
+    // The preview cursor already follows the first match while typing.
+    let typed = metrics(&session);
+    assert_ne!(typed, opened, "the cursor did not move while typing");
+    session.send(b"dle\r");
+    session.wait_text("/needle · 1/3");
+    assert_eq!(metrics(&session), typed);
+    assert_eq!(cursor(&session), at(&session, "+alpha needle", "needle"));
+    session.send(b"n");
+    session.wait_text("/needle · 2/3");
+    assert_eq!(cursor(&session), at(&session, "+Needle gamma", "Needle"));
+    session.send(b"N");
+    session.wait_text("/needle · 1/3");
+    assert_eq!(cursor(&session), at(&session, "+alpha needle", "needle"));
+    // Escape restores the cursor, scroll, status and previous search.
+    let searched = view(&session);
+    let searched_at = metrics(&session);
+    session.send(b"/delta");
+    assert!(
+        status_row(&session).starts_with("/delta   1/2"),
+        "{}",
+        session.text()
+    );
+    assert_ne!(
+        metrics(&session),
+        searched_at,
+        "the cursor did not move to delta"
+    );
+    session.send(b"\x1b");
+    session.pump(0.3);
+    assert!(
+        view(&session) == searched,
+        "Escape did not restore the view"
+    );
+    assert_eq!(metrics(&session), searched_at);
+    assert_eq!(
+        token_color(&session, "+delta needle", "needle"),
+        highlight,
+        "{}",
+        session.text()
+    );
+    // Smartcase: a capital letter matches case exactly.
+    session.send(b"/Needle");
+    assert!(
+        status_row(&session).starts_with("/Needle   1/1"),
+        "{}",
+        session.text()
+    );
+    session.send(b"\x1b");
+    session.send(b"/zzz");
+    assert!(
+        status_row(&session).starts_with("/zzz   no match"),
+        "{}",
+        session.text()
+    );
+    session.send(b"\x1b");
+    // An empty search repeats the previous one.
+    session.send(b"/\r");
+    session.wait_text("/needle · 2/3");
+    assert_eq!(cursor(&session), at(&session, "+Needle gamma", "Needle"));
+    session.send(b"?");
+    session.wait_text(" Help ");
+    // `?` stays help, which lists `/` for this search and `g/` for symbols.
+    session.send(b"/symbols");
+    session.wait_text("Search symbols");
+    let (_, line) = find_line(&session, "Search symbols");
+    assert!(line.contains("g/ "), "{}", session.text());
+    session.send(b"\x1b");
+    session.send(b"g/");
+    session.wait_text("Search/outline:");
+    session.send(b"\x1b");
+    session.wait_text("+delta needle");
+    session.pump(0.3);
+    assert_eq!(cursor(&session), at(&session, "+Needle gamma", "Needle"));
+    assert_eq!(token_color(&session, "+alpha needle", "needle"), highlight);
+    session.send(b",q");
+    session.finish(0);
+
+    let mut session = ctx.session_in(
+        &repo,
+        &["--keymap", "emacs", "--config", config, "--", "HEAD"],
+    );
+    session.wait_text("Files");
+    session.send(b"\r");
+    session.wait_text("+delta needle");
+    session.send(b"\x13needle");
+    assert!(
+        status_row(&session).starts_with("/needle   1/3"),
+        "{}",
+        session.text()
+    );
+    session.send(b"\r");
+    session.wait_text("/needle · 1/3");
+    assert_eq!(cursor(&session), at(&session, "+alpha needle", "needle"));
+    session.send(b"/");
+    session.wait_text("Search/outline:");
+    session.send(b"\x1b");
+    session.send(b",q");
+    session.finish(0);
+
+    assert_same(&before, &snapshot(&repo), "live search repository");
+    assert_same(&state, &ctx.state_snapshot(), "live search review state");
+    pty_passed("live buffer search");
+}
+
 /// A failed assertion inside a session must not leave its child running.
 #[test]
 fn session_kills_child_on_panic() {
@@ -3054,7 +3232,7 @@ fn local_telemetry(ctx: &Ctx) {
     // gd/gr plus search, documentation and definition preview, then a mark.
     let workflow = |session: &mut Session| {
         session.wait_text("Files");
-        session.send(b"/zqxsymbol_unique\r");
+        session.send(b"g/zqxsymbol_unique\r");
         session.wait_text("Search candidates");
         session.send(b"\r");
         session.wait_text(&format!("Captured old {file}"));
@@ -3295,7 +3473,7 @@ fn keyboard_layouts(ctx: &Ctx) {
     // Escape closes the diff; пв / пк are gd / gr.
     session.send(b"\x1b");
     closed(&mut session);
-    session.send(b"/layout_target\r");
+    session.send(b"g/layout_target\r");
     session.wait_text("results");
     session.send(b"\r");
     session.wait_text("Captured old");

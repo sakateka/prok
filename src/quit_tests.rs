@@ -17,7 +17,7 @@ fn q_closes_each_view_before_exiting_in_both_styles() {
         assert_eq!(app.focus, Focus::Files);
         assert!(app.key(KeyCode::Char('q')));
         app.key(KeyCode::Enter);
-        app.key(KeyCode::Char('/'));
+        search_symbols(&mut app);
         app.key(KeyCode::Enter);
         await_navigation(&mut app);
         assert!(app.navigation.is_some());
@@ -48,7 +48,7 @@ fn leader_quit_exits_from_files_preview_candidates_query_and_help() {
             app.key(KeyCode::Enter);
         }
         if (2..=3).contains(&context) {
-            app.key(KeyCode::Char('/'));
+            search_symbols(&mut app);
         }
         if context == 3 {
             app.key(KeyCode::Enter);
@@ -72,7 +72,7 @@ fn global_quit_prefix_preserves_query_text_and_obeys_remapping() {
     change(directory.path());
     let state = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "a,bq".chars() {
         assert!(!app.key(KeyCode::Char(c)));
     }
@@ -86,7 +86,7 @@ fn global_quit_prefix_preserves_query_text_and_obeys_remapping() {
         .bindings(None)
         .unwrap();
     assert!(!app.key(KeyCode::Char('q')));
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     assert!(!app.key(KeyCode::Char('z')));
     assert!(app.key(KeyCode::Char('z')));
     app.key(KeyCode::Esc);
@@ -94,7 +94,7 @@ fn global_quit_prefix_preserves_query_text_and_obeys_remapping() {
         .unwrap()
         .bindings(None)
         .unwrap();
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     assert!(!app.key(KeyCode::Char(',')));
     assert!(!app.key(KeyCode::Char('q')));
     assert_eq!(app.navigation.as_ref().unwrap().query, ",q");
@@ -112,7 +112,7 @@ fn documentation_disabled_binding_and_literal_query_leave_global_quit_available(
         .unwrap();
     app.key(KeyCode::Char('K'));
     assert!(app.navigation.is_none());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Char('K'));
     assert_eq!(app.navigation.as_ref().unwrap().query, "K");
     app.key(KeyCode::Char(','));

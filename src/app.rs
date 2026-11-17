@@ -37,6 +37,23 @@ pub struct Selection {
     pub linewise: bool,
 }
 
+/// The open `/` prompt of a live (incremental) buffer search.
+pub struct SearchPrompt {
+    pub query: String,
+    /// Shown after the query: the current match index or "no match".
+    pub summary: String,
+    /// The view and buffer search to restore when the prompt is cancelled.
+    origin: (usize, usize),
+    top: usize,
+    top_segment: usize,
+    left: usize,
+    previous: Option<crate::search::BufferSearch>,
+    status: String,
+}
+
+/// Maximum live search query length in characters.
+const SEARCH_QUERY_LIMIT: usize = 256;
+
 pub struct NotesPopup {
     pub text: String,
     pub scroll: u16,
@@ -102,6 +119,7 @@ pub struct App {
     pub comments: crate::comments::Store,
     pub notes: crate::notes::Notes,
     pub notes_popup: Option<NotesPopup>,
+    pub search_prompt: Option<SearchPrompt>,
     /// The active visual selection.
     pub selection: Option<Selection>,
     /// Text copied by the last action, written as OSC 52 by the UI loop.
@@ -221,6 +239,7 @@ impl App {
             comments,
             notes,
             notes_popup: None,
+            search_prompt: None,
             selection: None,
             clipboard: None,
             editor: None,
@@ -523,7 +542,7 @@ impl App {
             }
             return;
         }
-        if self.editor.is_some() || self.palette.is_some() {
+        if self.editor.is_some() || self.palette.is_some() || self.search_prompt.is_some() {
             return;
         }
         let point = ratatui::layout::Position::new(mouse.column, mouse.row);
@@ -682,6 +701,9 @@ impl App {
         if self.help.is_some() {
             return self.help_key(key);
         }
+        if self.search_prompt.is_some() {
+            return self.search_key(key);
+        }
         if self.navigation.as_ref().is_some_and(|nav| nav.editing) {
             let held = self.bindings.pending_keys().to_vec();
             match self.bindings.resolve_quit(key) {
@@ -834,6 +856,7 @@ impl App {
                 self.begin_navigation(Operation::Documentation)
             }
             PreviewDefinition => self.begin_navigation(Operation::PreviewDefinition),
+            Search => self.begin_search(buffer),
             SearchSymbols => self.begin_navigation(Operation::Search),
             GoToDefinition => self.begin_navigation(Operation::Definitions),
             GoToReferences => self.begin_navigation(Operation::References),
@@ -1160,6 +1183,169 @@ impl App {
                 command.push(c);
             }
             _ => {}
+        }
+        false
+    }
+
+    /// Open the live search prompt over the focused preview, like Vim's `/`.
+    fn begin_search(&mut self, buffer: bool) {
+        if self.preview.is_none() {
+            self.status = format!(
+                "Open a file diff with {} to search",
+                self.bindings.label(Action::OpenDiffView)
+            );
+            return;
+        }
+        if !buffer {
+            self.status = if self.navigation.is_some() {
+                "Search is unavailable in navigation results".into()
+            } else {
+                format!(
+                    "Focus the preview with {} to search",
+                    self.bindings.label(Action::SwitchPane)
+                )
+            };
+            return;
+        }
+        self.bindings.clear();
+        self.search_prompt = Some(SearchPrompt {
+            query: String::new(),
+            summary: String::new(),
+            origin: self.cursor,
+            top: self.top,
+            top_segment: self.top_segment,
+            left: self.left,
+            // An empty query shows no highlight; Escape restores this search.
+            previous: self.preview.as_mut().and_then(|p| p.search.take()),
+            status: self.status.clone(),
+        });
+    }
+
+    /// Route a key to the live search prompt; returns true to quit.
+    fn search_key(&mut self, key: KeyEvent) -> bool {
+        let held = self.bindings.pending_keys().to_vec();
+        match self.bindings.resolve_quit(key) {
+            Resolution::Action(Action::Quit) => return true,
+            Resolution::Pending => return false,
+            _ => {}
+        }
+        self.motion_count = 0;
+        let Some(prompt) = &mut self.search_prompt else {
+            return false;
+        };
+        let typed = |key: &KeyEvent| {
+            !key.modifiers
+                .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+        };
+        let mut changed = false;
+        // A failed global quit prefix remains literal query text.
+        for held_key in held {
+            if let KeyCode::Char(c) = held_key.code
+                && typed(&held_key)
+                && prompt.query.chars().count() < SEARCH_QUERY_LIMIT
+            {
+                prompt.query.push(c);
+                changed = true;
+            }
+        }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => return self.cancel_search(),
+            KeyCode::Char('g') if control => return self.cancel_search(),
+            KeyCode::Backspace if prompt.query.is_empty() => return self.cancel_search(),
+            KeyCode::Enter => {
+                self.finish_search();
+                return false;
+            }
+            KeyCode::Backspace => {
+                prompt.query.pop();
+                changed = true;
+            }
+            KeyCode::Char(c)
+                if typed(&key) && prompt.query.chars().count() < SEARCH_QUERY_LIMIT =>
+            {
+                prompt.query.push(c);
+                changed = true;
+            }
+            _ => {}
+        }
+        if changed {
+            self.incsearch();
+        }
+        false
+    }
+
+    /// Restore the view the prompt opened over.
+    fn restore_search_origin(&mut self) -> Option<SearchPrompt> {
+        let prompt = self.search_prompt.take()?;
+        self.cursor = prompt.origin;
+        self.top = prompt.top;
+        self.top_segment = prompt.top_segment;
+        self.left = prompt.left;
+        Some(prompt)
+    }
+
+    /// Re-run the typed query from the origin: highlight every match and put
+    /// the cursor on the first one after the origin, wrapping to the top.
+    fn incsearch(&mut self) {
+        let Some(mut prompt) = self.restore_search_origin() else {
+            return;
+        };
+        if let Some(preview) = &mut self.preview {
+            let search = crate::search::BufferSearch::literal(&preview.lines, &prompt.query);
+            if let Some(found) = search.next(prompt.origin, false, 1) {
+                let index = search.matches.iter().position(|m| *m == found).unwrap_or(0);
+                prompt.summary = format!("{}/{}", index + 1, search.matches.len());
+                self.cursor = (found.row, found.start);
+                preview.search = Some(search);
+            } else {
+                prompt.summary = if prompt.query.is_empty() {
+                    String::new()
+                } else {
+                    "no match".into()
+                };
+                preview.search = None;
+            }
+        }
+        self.status = if prompt.query.is_empty() {
+            prompt.status.clone()
+        } else {
+            format!("/{} · {}", prompt.query, prompt.summary)
+        };
+        self.search_prompt = Some(prompt);
+        self.keep_cursor_visible();
+    }
+
+    /// Enter: keep the query as the preview's buffer search for `n`/`N`; an
+    /// empty query repeats the previous buffer search forward, like `/<CR>`.
+    fn finish_search(&mut self) {
+        let Some(prompt) = self.restore_search_origin() else {
+            return;
+        };
+        let Some(preview) = &mut self.preview else {
+            return;
+        };
+        preview.search = if prompt.query.is_empty() {
+            prompt.previous.map(|mut previous| {
+                previous.backward = false;
+                previous
+            })
+        } else {
+            Some(crate::search::BufferSearch::literal(
+                &preview.lines,
+                &prompt.query,
+            ))
+        };
+        self.search_buffer(KeyCode::Char('n'), 1);
+    }
+
+    /// Escape: restore the cursor, scroll and previous buffer search exactly.
+    fn cancel_search(&mut self) -> bool {
+        if let Some(prompt) = self.restore_search_origin() {
+            if let Some(preview) = &mut self.preview {
+                preview.search = prompt.previous;
+            }
+            self.status = prompt.status;
         }
         false
     }

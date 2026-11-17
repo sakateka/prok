@@ -42,7 +42,7 @@ actions! {
     BigWordForward => "big_word_forward", BigWordBackward => "big_word_backward", BigWordEnd => "big_word_end",
     LineStart => "line_start", FirstNonblank => "first_nonblank", LineEnd => "line_end",
     FirstLine => "first_line", LastLine => "last_line", HalfPageUp => "half_page_up", HalfPageDown => "half_page_down",
-    PageUp => "page_up", PageDown => "page_down", SearchWord => "search_word", SearchWordBackward => "search_word_backward",
+    PageUp => "page_up", PageDown => "page_down", Search => "search", SearchWord => "search_word", SearchWordBackward => "search_word_backward",
     SearchNext => "search_next", SearchPrevious => "search_previous", OpenDiffView => "open_diff_view", CloseDiffView => "close_diff_view",
     SwitchPane => "switch_pane", CloseOrQuit => "close_or_quit", Quit => "quit", SearchSymbols => "search_symbols", GoToDefinition => "go_to_definition",
     GoToReferences => "go_to_references", GoBack => "go_back", OldSide => "old_side", NewSide => "new_side",
@@ -105,7 +105,6 @@ impl Bindings {
             (SwitchPane, &["tab"]),
             (CloseOrQuit, &["q"]),
             (Quit, &[",q"]),
-            (SearchSymbols, &["/"]),
             (OldSide, &["["]),
             (NewSide, &["]"]),
             (ShowDocumentation, &["K"]),
@@ -123,6 +122,8 @@ impl Bindings {
             (PreviousFileDiff, &["ctrl-k"]),
         ];
         let vim: &[(Action, &[&str])] = &[
+            (Search, &["/"]),
+            (SearchSymbols, &["g/"]),
             (GoToDefinition, &["gd"]),
             (GoToReferences, &["gr"]),
             (GoBack, &["ctrl-o"]),
@@ -152,6 +153,8 @@ impl Bindings {
             (CopySelection, &["y"]),
         ];
         let emacs: &[(Action, &[&str])] = &[
+            (Search, &["ctrl-s"]),
+            (SearchSymbols, &["/"]),
             (GoToDefinition, &["alt-."]),
             (GoToReferences, &["alt-?"]),
             (GoBack, &["alt-,"]),

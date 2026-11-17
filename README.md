@@ -63,8 +63,9 @@ Vim keymap (default):
 | `gd` / `gr` | Definition / references under the cursor |
 | `K` / `P` | Show the documentation / preview the definition |
 | `Ctrl-O` | Go back |
-| `/` | Search symbols |
-| `*` / `#`, `n` / `N` | Search the word under the cursor |
+| `/` | Search the open diff as you type; `Enter` keeps it, `Esc` restores |
+| `*` / `#`, `n` / `N` | Search the word under the cursor; next / previous match |
+| `g/` | Search symbols |
 | `[` / `]` | Old / new side |
 | `:` | Command line, e.g. `:colorscheme Dracula` |
 | `Alt-P` | Command palette |
@@ -76,9 +77,18 @@ Usual Vim motions work in diffs: `w b e`, `0 ^ $`, `gg G`, `Ctrl-U/D/B/F`,
 counts. Use `:set cursorline` or `:set nocursorline` to show or hide a subtle
 underline on the selected file and the active diff cursor row. This setting is saved
 in the configuration file. Use `:set wrap` to enable wrapping and `:set nowrap` to toggle it; wrapping is saved too. `:set appearance.colorscheme=<name>` saves the theme.
+`/` searches literal text in the focused preview like Vim's incremental search:
+the cursor jumps to the next match while you type and every match is
+highlighted. A lowercase query ignores case; any capital letter makes it
+case-sensitive. `Enter` keeps the search for `n` / `N` (an empty query repeats
+the previous search) and `Esc` restores the cursor and scroll position.
 The Emacs keymap uses `Ctrl-N/P/B/F`, `Alt-.`, `Alt-?`, `Alt-,` and
-`Alt-X` instead, and `Ctrl-Space` / `Alt-W` to select and copy. Shortcuts keep working with a Russian, Ukrainian or
-Belarusian keyboard layout active, as with Vim's `langmap`.
+`Alt-X` instead, `Ctrl-S` to search the diff and `/` to search symbols, and
+`Ctrl-Space` / `Alt-W` to select and copy. Shortcuts keep working with a Russian, Ukrainian or
+Belarusian keyboard layout active, as with Vim's `langmap`. Keys that already
+type ASCII are not translated: on a Russian layout the `/` key types `.`, so
+bind the action on `/` to `.` if you want it there: `search = "."` in the Vim
+keymap, `search_symbols = "."` in the Emacs keymap.
 
 ## Selecting and copying
 

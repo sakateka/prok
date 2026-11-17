@@ -593,22 +593,22 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         });
     if let Some(command) = &app.command {
         // The command line owns the status row and the terminal cursor.
-        let text = format!(":{}", command.text);
-        let width = text.width();
-        let available = areas[1].width as usize;
-        let skip = width.saturating_sub(available.saturating_sub(1));
-        let mut shown = String::new();
-        let mut cells = 0;
-        for grapheme in text.graphemes(true) {
-            if cells >= skip {
-                shown.push_str(grapheme);
-            }
-            cells += grapheme.width();
-        }
-        let column = shown.width().min(available.saturating_sub(1));
-        frame.render_widget(Paragraph::new(shown), areas[1]);
-        if areas[1].width > 0 {
-            frame.set_cursor_position((areas[1].x + column as u16, areas[1].y));
+        draw_prompt(frame, areas[1], &format!(":{}", command.text));
+    } else if let Some(search) = &app.search_prompt {
+        // So does the live search prompt; its match summary follows the cursor.
+        let column = draw_prompt(frame, areas[1], &format!("/{}", search.query));
+        let rest = (areas[1].width as usize).saturating_sub(column + 3);
+        if !search.summary.is_empty() && rest > 0 {
+            frame.render_widget(
+                Paragraph::new(search.summary.as_str())
+                    .style(Style::default().fg(app.theme.metrics)),
+                Rect::new(
+                    areas[1].x + column as u16 + 3,
+                    areas[1].y,
+                    rest as u16,
+                    areas[1].height.min(1),
+                ),
+            );
         }
     } else {
         let status = prompt.as_deref().or(omission).unwrap_or(app.status.trim());
@@ -630,6 +630,28 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if app.help.is_some() {
         draw_help(frame, app);
     }
+}
+
+/// Draw a one-row text prompt that owns the terminal cursor at its end,
+/// keeping the end visible; returns the cursor column within `area`.
+fn draw_prompt(frame: &mut Frame, area: Rect, text: &str) -> usize {
+    let width = text.width();
+    let available = area.width as usize;
+    let skip = width.saturating_sub(available.saturating_sub(1));
+    let mut shown = String::new();
+    let mut cells = 0;
+    for grapheme in text.graphemes(true) {
+        if cells >= skip {
+            shown.push_str(grapheme);
+        }
+        cells += grapheme.width();
+    }
+    let column = shown.width().min(available.saturating_sub(1));
+    frame.render_widget(Paragraph::new(shown), area);
+    if area.width > 0 {
+        frame.set_cursor_position((area.x + column as u16, area.y));
+    }
+    column
 }
 
 /// Definition and reference candidates overlay the retained review view.

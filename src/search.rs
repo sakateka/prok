@@ -11,9 +11,56 @@ pub struct Match {
 
 #[derive(Debug, Clone)]
 pub struct BufferSearch {
+    /// The searched text as shown in the status: a whole word for `*`/`#`,
+    /// the typed query for a literal `/` search.
     pub word: String,
     pub matches: Vec<Match>,
     pub backward: bool,
+    /// Literal smartcase text anywhere in a row rather than a whole word.
+    pub literal: bool,
+}
+
+/// Non-overlapping literal occurrences of `query` in `text`, scanned left to
+/// right, as display-cell ranges. An all-lowercase query ignores case
+/// (Unicode lowercase comparison); any uppercase character makes it exact.
+fn literal_matches(text: &str, query: &str) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let ignore_case = !query.chars().any(char::is_uppercase);
+    let query: String = if ignore_case {
+        query.chars().flat_map(char::to_lowercase).collect()
+    } else {
+        query.into()
+    };
+    // Each character of `text`, its grapheme's display cells, and its
+    // (possibly lowercased) text in `folded`.
+    let mut folded = String::new();
+    let mut chars = Vec::new();
+    let mut column = 0;
+    for grapheme in text.graphemes(true) {
+        let end = column + grapheme.width();
+        for c in grapheme.chars() {
+            chars.push((folded.len(), column, end));
+            if ignore_case {
+                folded.extend(c.to_lowercase());
+            } else {
+                folded.push(c);
+            }
+        }
+        column = end;
+    }
+    let containing = |byte: usize| chars.partition_point(|(start, _, _)| *start <= byte) - 1;
+    let mut found: Vec<(usize, usize)> = Vec::new();
+    for (byte, hit) in folded.match_indices(query.as_str()) {
+        let start = chars[containing(byte)].1;
+        let end = chars[containing(byte + hit.len() - 1)].2;
+        // Hits inside one grapheme share its cells; keep the first.
+        if found.last().is_none_or(|(_, previous)| start >= *previous) {
+            found.push((start, end));
+        }
+    }
+    found
 }
 
 // Use the same display-cell coordinates as rendering, including wide/combining
@@ -61,15 +108,34 @@ impl BufferSearch {
                 word: word.into(),
                 matches,
                 backward,
+                literal: false,
             },
             (cursor.0, start),
         ))
+    }
+
+    /// A forward literal smartcase search for `query` over the displayed rows.
+    pub fn literal(lines: &[Line<'_>], query: &str) -> Self {
+        let mut search = Self {
+            word: query.into(),
+            matches: Vec::new(),
+            backward: false,
+            literal: true,
+        };
+        search.refresh(lines);
+        search
     }
 
     pub fn refresh(&mut self, lines: &[Line<'_>]) {
         self.matches.clear();
         for (row, line) in lines.iter().enumerate() {
             let text = line.to_string();
+            if self.literal {
+                for (start, end) in literal_matches(&text, &self.word) {
+                    self.matches.push(Match { row, start, end });
+                }
+                continue;
+            }
             for (start, end, word) in words(&text) {
                 if word == self.word {
                     self.matches.push(Match { row, start, end });

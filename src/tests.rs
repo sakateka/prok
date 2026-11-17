@@ -75,6 +75,14 @@ fn application(directory: &Path, base: &Path) -> App {
     )
 }
 
+/// Open symbol search with the default key of the active keymap.
+fn search_symbols(app: &mut App) {
+    if app.bindings.keymap == keybindings::Keymap::Vim {
+        app.key(KeyCode::Char('g'));
+    }
+    app.key(KeyCode::Char('/'));
+}
+
 fn screen(app: &mut App, width: u16, height: u16) -> ratatui::buffer::Buffer {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| ui::draw(frame, app)).unwrap();
@@ -2759,7 +2767,7 @@ fn navigation_controls_open_candidates_go_back_choose_old_side_and_never_mark() 
     let state_dir = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state_dir.path());
     app.key(KeyCode::Enter);
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for character in "two".chars() {
         app.key(KeyCode::Char(character));
     }
@@ -2813,7 +2821,7 @@ fn navigation_selection_changes_cannot_publish_obsolete_worker_results() {
     change(directory.path());
     let state_dir = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state_dir.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Enter);
     app.key(KeyCode::Esc);
     app.key(KeyCode::Char('j'));
@@ -3085,10 +3093,10 @@ fn navigation_new_search_editing_rejects_inflight_results() {
     change(directory.path());
     let state_dir = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state_dir.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Char('t'));
     app.key(KeyCode::Enter);
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Char('z'));
     // Let the old worker answer while the new query is still being edited.
     let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
@@ -3113,7 +3121,7 @@ fn navigation_horizontal_movement_uses_cursor_after_target_opening() {
     .unwrap();
     let state_dir = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state_dir.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for ch in "first".chars() {
         app.key(KeyCode::Char(ch));
     }
@@ -3151,7 +3159,7 @@ fn navigation_side_switch_discards_previous_target_coordinates() {
     std::fs::write(directory.path().join("one.rs"), "fn early() {}\n").unwrap();
     let state_dir = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state_dir.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for ch in "late".chars() {
         app.key(KeyCode::Char(ch));
     }
@@ -3211,7 +3219,7 @@ fn review_fix_multiline_candidate_fields_keep_one_row_and_selection_visible() {
     change(directory.path());
     let state_dir = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state_dir.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Enter);
     await_navigation(&mut app);
     let nav = app.navigation.as_ref().unwrap();
@@ -3719,7 +3727,7 @@ fn vim_definition_jump_has_general_help_and_on_demand_analysis_details() {
         .unwrap()
         .bindings(None)
         .unwrap();
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for ch in "two".chars() {
         app.key(KeyCode::Char(ch));
     }
@@ -3854,7 +3862,7 @@ fn buffer_search_is_local_to_the_retained_view_and_restored_with_history() {
     app.viewport = (10, 30);
     app.key(KeyCode::Char('*'));
     assert_eq!(app.cursor, (0, 4));
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Esc);
     app.key(KeyCode::Char('n'));
     assert_eq!(app.cursor, (0, 0));
@@ -4993,7 +5001,7 @@ fn documentation_view_returns_exact_origin_and_respects_keys_marks_and_stale_res
             .unwrap()
             .bindings(None)
             .unwrap();
-        app.key(KeyCode::Char('/'));
+        search_symbols(&mut app);
         for c in "documented".chars() {
             app.key(KeyCode::Char(c));
         }
@@ -5051,7 +5059,7 @@ fn documentation_view_returns_exact_origin_and_respects_keys_marks_and_stale_res
     assert!(app.status.is_empty());
     app.key(KeyCode::Char('D'));
     assert!(app.status.contains("unavailable"));
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Char('K'));
     assert_eq!(app.navigation.as_ref().unwrap().query, "K");
 }
@@ -5099,7 +5107,7 @@ fn documentation_bounds_unicode_unavailable_and_source_return() {
     .unwrap();
     let state = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "documented".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -5267,7 +5275,7 @@ fn documentation_review_fix_candidate_truncation_is_visible() {
     .unwrap();
     let state = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "caller".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -5450,7 +5458,7 @@ fn preview_returns_snapshot_origin_and_respects_configured_keys() {
             .unwrap()
             .bindings(None)
             .unwrap();
-        app.key(KeyCode::Char('/'));
+        search_symbols(&mut app);
         for c in "captured_function".chars() {
             app.key(KeyCode::Char(c));
         }
@@ -5529,7 +5537,7 @@ fn preview_returns_snapshot_origin_and_respects_configured_keys() {
     assert!(app.navigation.is_none());
     app.key(KeyCode::Char('D'));
     assert!(app.status.contains("unavailable"));
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Char('P'));
     assert_eq!(app.navigation.as_ref().unwrap().query, "P");
     assert!(state.path().read_dir().unwrap().next().is_none());
@@ -5591,7 +5599,7 @@ fn preview_limits_unicode_recovery_and_unrenderable_target_retain_origin() {
     )
     .unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "TooFar".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -5627,7 +5635,7 @@ fn preview_opaque_nested_navigation_and_file_selection_preserve_lifecycle() {
     assert!(app.status.contains("opaque"));
     assert!(app.preview.is_none());
     app.capture.unavailable = None;
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "target".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -5845,7 +5853,7 @@ fn preview_status_source_documentation_and_definition_restore_drawn_origin() {
     .unwrap();
     let state = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "caller".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -6174,7 +6182,7 @@ fn after_changes_projects_captured_rows_and_preserves_navigation_history() {
         }
     }
     assert!(screen_text(&screen(&mut app, 110, 25)).contains("After changes"));
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     app.key(KeyCode::Char('a')); // Search input retains its ordinary typing behavior.
     assert_eq!(app.navigation.as_ref().unwrap().query, "a");
     app.key(KeyCode::Esc);
@@ -6687,7 +6695,7 @@ fn definition_preview_centers_once_with_rendered_geometry_and_restores_origin() 
             for target in [1, lines / 2, lines - 2] {
                 // Both sides are captured before replacing the live checkout.
                 let mut app = application(directory.path(), state.path());
-                app.key(KeyCode::Char('/'));
+                search_symbols(&mut app);
                 for c in format!("center_target_{target:03}").chars() {
                     app.key(KeyCode::Char(c));
                 }
@@ -6774,7 +6782,7 @@ fn definition_preview_zero_height_defers_centering_and_dismissal_clears_it() {
     std::fs::write(directory.path().join("one.rs"), text).unwrap();
     let state = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "deferred_target_40".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -6814,7 +6822,7 @@ fn definition_preview_movement_before_layout_consumes_centering() {
     std::fs::write(directory.path().join("one.rs"), text).unwrap();
     let state = tempfile::tempdir().unwrap();
     let mut app = application(directory.path(), state.path());
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for c in "consumed_target_40".chars() {
         app.key(KeyCode::Char(c));
     }
@@ -7243,7 +7251,7 @@ fn theme_switch_restyles_history_and_preserves_view_state_and_marks() {
     let diff_lines = app.preview.as_ref().unwrap().lines.len();
     let diff_title = app.preview.as_ref().unwrap().title.clone();
     // Navigate deeper: symbol search, then its captured source.
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     type_text(&mut app, "one");
     app.key(KeyCode::Enter);
     await_navigation(&mut app);
@@ -7361,7 +7369,7 @@ fn command_line_renders_in_status_row_with_cursor_and_rebinds() {
     // The command line also takes priority over an editing search prompt.
     app.key(KeyCode::Esc);
     app.key(KeyCode::Enter);
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     type_text(&mut app, "x");
     app.command = Some(Default::default());
     let text = screen_text(&screen(&mut app, 80, 20));
@@ -10109,7 +10117,7 @@ mod switch_file_diffs {
         );
         // A source view opened from symbol search is not a file diff.
         app.key(KeyCode::Enter);
-        app.key(KeyCode::Char('/'));
+        search_symbols(&mut app);
         for character in "two".chars() {
             app.key(KeyCode::Char(character));
         }
@@ -10145,7 +10153,7 @@ mod switch_file_diffs {
         let mut app = application(directory.path(), state.path());
         app.key(KeyCode::Enter);
         let first = shown(&app);
-        app.key(KeyCode::Char('/'));
+        search_symbols(&mut app);
         for character in "two".chars() {
             app.key(KeyCode::Char(character));
         }
@@ -10189,7 +10197,7 @@ mod switch_file_diffs {
             let state = tempfile::tempdir().unwrap();
             let mut app = application(directory.path(), state.path());
             assert_eq!(app.capture.items.len(), 3);
-            app.key(KeyCode::Char('/'));
+            search_symbols(&mut app);
             for character in query.chars() {
                 app.key(KeyCode::Char(character));
             }
@@ -10339,7 +10347,7 @@ mod switch_file_diffs {
 fn telemetry_app(directory: &Path, state: &Path) -> App {
     std::fs::write(directory.join("one.rs"), "fn first() {} fn second() {}\n").unwrap();
     let mut app = application(directory, state);
-    app.key(KeyCode::Char('/'));
+    search_symbols(&mut app);
     for ch in "first".chars() {
         app.key(KeyCode::Char(ch));
     }
@@ -10827,7 +10835,7 @@ mod keyboard_layouts {
         assert_eq!(app.palette.as_ref().unwrap().query, "привет бй");
         app.key(KeyCode::Esc);
         // Symbol query.
-        app.key(KeyCode::Char('/'));
+        search_symbols(&mut app);
         for c in "привет бй".chars() {
             assert!(!app.key(KeyCode::Char(c)));
         }
@@ -12198,5 +12206,438 @@ mod visual_selection {
             }
         }
         assert!(segments > 1, "{segments}");
+    }
+}
+
+mod live_search {
+    use super::*;
+    use crossterm::event::{KeyEvent, KeyModifiers};
+
+    /// An app showing `text` as a focused preview with room to scroll.
+    fn buffer(directory: &Path, state: &Path, text: &str) -> App {
+        let mut app = application(directory, state);
+        app.preview = Some(preview::Preview::original(
+            text.as_bytes(),
+            &theme::Theme::default(),
+        ));
+        app.focus = Focus::Preview;
+        app.viewport = (3, 20);
+        app
+    }
+
+    fn search(app: &mut App, query: &str) {
+        app.key(KeyCode::Char('/'));
+        type_text(app, query);
+    }
+
+    fn matches(app: &App) -> Vec<(usize, usize, usize)> {
+        app.preview
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .map(|search| {
+                search
+                    .matches
+                    .iter()
+                    .map(|m| (m.row, m.start, m.end))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn highlighted(app: &App, row: usize) -> String {
+        app.preview.as_ref().unwrap().visible(row, 0, 1, 80)[0]
+            .spans
+            .iter()
+            .filter(|span| span.style.bg.is_some())
+            .map(|span| span.content.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn literal_matches_are_smartcase_non_overlapping_display_cells() {
+        let lines: Vec<ratatui::text::Line> = ["Foo FOO foo", "aaaa", "界foo.bar", "x"]
+            .into_iter()
+            .map(ratatui::text::Line::from)
+            .collect();
+        let cells = |query: &str| {
+            crate::search::BufferSearch::literal(&lines, query)
+                .matches
+                .iter()
+                .map(|m| (m.row, m.start, m.end))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cells("foo"), [(0, 0, 3), (0, 4, 7), (0, 8, 11), (2, 2, 5)]);
+        assert_eq!(cells("Foo"), [(0, 0, 3)]);
+        assert_eq!(cells("aa"), [(1, 0, 2), (1, 2, 4)]);
+        // Literal text, never a regex, across word boundaries.
+        assert_eq!(cells("o.b"), [(2, 4, 7)]);
+        assert_eq!(cells("界f"), [(2, 0, 3)]);
+        assert_eq!(cells(".*"), []);
+        assert_eq!(cells(""), []);
+        let unicode = [ratatui::text::Line::from("Привет привет ПРИВЕТ")];
+        let count = |query: &str| {
+            crate::search::BufferSearch::literal(&unicode, query)
+                .matches
+                .len()
+        };
+        assert_eq!(count("привет"), 3);
+        assert_eq!(count("Привет"), 1);
+    }
+
+    #[test]
+    fn typing_moves_the_cursor_to_the_next_match_and_highlights_all() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "a fox\nfoo bar\nx foo\n");
+        app.cursor = (0, 3);
+        app.key(KeyCode::Char('/'));
+        assert!(app.search_prompt.is_some());
+        app.key(KeyCode::Char('f'));
+        assert_eq!(app.cursor, (1, 0));
+        assert_eq!(matches(&app), [(0, 2, 3), (1, 0, 1), (2, 2, 3)]);
+        app.key(KeyCode::Char('o'));
+        assert_eq!(app.cursor, (1, 0));
+        assert_eq!(matches(&app).len(), 3);
+        app.key(KeyCode::Char('o'));
+        assert_eq!(app.cursor, (1, 0));
+        assert_eq!(matches(&app), [(1, 0, 3), (2, 2, 5)]);
+        assert_eq!(highlighted(&app, 1), "foo");
+        assert_eq!(highlighted(&app, 2), "foo");
+        assert_eq!(highlighted(&app, 0), "");
+        assert_eq!(app.search_prompt.as_ref().unwrap().summary, "1/2");
+        assert_eq!(app.status, "/foo · 1/2");
+        // No popup, preview or navigation; review state is untouched.
+        assert!(app.navigation.is_none() && app.palette.is_none() && app.help.is_none());
+        assert!(app.marks.iter().all(|mark| !mark));
+        assert!(state.path().read_dir().unwrap().next().is_none());
+        // The prompt owns the status row and the terminal cursor.
+        let mut terminal = Terminal::new(TestBackend::new(60, 20)).unwrap();
+        terminal.draw(|frame| ui::draw(frame, &mut app)).unwrap();
+        let status = row_text(terminal.backend().buffer(), 18);
+        assert!(status.starts_with("/foo   1/2"), "{status}");
+        terminal.backend_mut().assert_cursor_position((4, 18));
+    }
+
+    #[test]
+    fn search_wraps_to_a_match_above_the_origin() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\nbar\nbaz\nqux\n");
+        app.cursor = (3, 1);
+        app.top = 1;
+        search(&mut app, "foo");
+        assert_eq!(app.cursor, (0, 0));
+        assert_eq!(app.top, 0);
+        // A match under the origin cursor is not the next one.
+        let mut app = buffer(directory.path(), state.path(), "foo\nfoo\n");
+        search(&mut app, "foo");
+        assert_eq!(app.cursor, (1, 0));
+    }
+
+    #[test]
+    fn smartcase_ignores_case_only_for_lowercase_queries() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "Foo\nFOO\nfoo\n");
+        search(&mut app, "foo");
+        assert_eq!(matches(&app).len(), 3);
+        app.key(KeyCode::Esc);
+        search(&mut app, "Foo");
+        assert_eq!(matches(&app), [(0, 0, 3)]);
+        assert_eq!(app.cursor, (0, 0));
+    }
+
+    #[test]
+    fn enter_keeps_the_search_for_next_and_previous() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\nbar foo\nfoo\n");
+        search(&mut app, "foo");
+        app.key(KeyCode::Enter);
+        assert!(app.search_prompt.is_none());
+        assert_eq!(app.cursor, (1, 4));
+        assert_eq!(app.status, "/foo · 2/3");
+        app.key(KeyCode::Char('n'));
+        assert_eq!(app.cursor, (2, 0));
+        assert_eq!(app.status, "/foo · 3/3");
+        app.key(KeyCode::Char('n'));
+        assert_eq!(app.cursor, (0, 0));
+        assert_eq!(app.status, "/foo · 1/3");
+        app.key(KeyCode::Char('N'));
+        assert_eq!(app.cursor, (2, 0));
+        app.key(KeyCode::Char('N'));
+        assert_eq!(app.cursor, (1, 4));
+        assert_eq!(highlighted(&app, 1), "foo");
+    }
+
+    #[test]
+    fn escape_restores_cursor_scroll_status_and_previous_search() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let text = (0..20)
+            .map(|i| {
+                format!(
+                    "row {i} word{}\n",
+                    if i == 17 {
+                        "                    needle"
+                    } else {
+                        ""
+                    }
+                )
+            })
+            .collect::<String>();
+        let mut app = buffer(directory.path(), state.path(), &text);
+        app.cursor = (2, 6);
+        app.key(KeyCode::Char('*'));
+        let previous = matches(&app);
+        let status = app.status.clone();
+        let view = (app.cursor, app.top, app.top_segment, app.left);
+        search(&mut app, "needle");
+        assert_eq!(app.cursor, (17, 31));
+        assert_ne!(app.top, view.1);
+        assert_ne!(app.left, view.3);
+        app.key(KeyCode::Esc);
+        assert!(app.search_prompt.is_none());
+        assert_eq!((app.cursor, app.top, app.top_segment, app.left), view);
+        assert_eq!(matches(&app), previous);
+        assert_eq!(
+            app.preview.as_ref().unwrap().search.as_ref().unwrap().word,
+            "word"
+        );
+        assert_eq!(app.status, status);
+        // Ctrl-G cancels the same way.
+        search(&mut app, "needle");
+        app.key_event(ctrl('g'));
+        assert_eq!((app.cursor, app.top, app.top_segment, app.left), view);
+        assert_eq!(matches(&app), previous);
+        // An empty prompt shows no highlight, also before anything is typed.
+        let row = view.0.0;
+        assert_eq!(highlighted(&app, row), "word");
+        app.key(KeyCode::Char('/'));
+        assert!(app.preview.as_ref().unwrap().search.is_none());
+        assert_eq!(highlighted(&app, row), "");
+        app.key(KeyCode::Char('x'));
+        app.key(KeyCode::Backspace);
+        assert!(app.preview.as_ref().unwrap().search.is_none());
+        assert_eq!(highlighted(&app, row), "");
+        app.key(KeyCode::Esc);
+        assert_eq!(matches(&app), previous);
+        assert_eq!(highlighted(&app, row), "word");
+    }
+
+    #[test]
+    fn empty_enter_repeats_the_previous_search_forward() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\nfoo\nfoo\n");
+        app.key(KeyCode::Char('/'));
+        app.key(KeyCode::Enter);
+        assert_eq!(app.status, "No previous buffer search");
+        assert!(app.preview.as_ref().unwrap().search.is_none());
+        assert_eq!(app.cursor, (0, 0));
+        search(&mut app, "foo");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (1, 0));
+        app.key(KeyCode::Char('/'));
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (2, 0));
+        assert_eq!(app.status, "/foo · 3/3");
+        // After a backward `#` search, `/` Enter searches forward.
+        app.key(KeyCode::Char('#'));
+        assert_eq!(app.cursor, (1, 0));
+        app.key(KeyCode::Char('/'));
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (2, 0));
+        app.key(KeyCode::Char('n'));
+        assert_eq!(app.cursor, (0, 0));
+    }
+
+    #[test]
+    fn no_match_keeps_the_origin_without_highlight() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\nbar\n");
+        app.cursor = (1, 1);
+        search(&mut app, "fo");
+        assert_eq!(app.cursor, (0, 0));
+        type_text(&mut app, "zzz");
+        assert_eq!(app.cursor, (1, 1));
+        assert!(app.preview.as_ref().unwrap().search.is_none());
+        assert_eq!(highlighted(&app, 0), "");
+        assert_eq!(app.status, "/fozzz · no match");
+        assert_eq!(app.search_prompt.as_ref().unwrap().summary, "no match");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (1, 1));
+        assert_eq!(app.status, "/fozzz · no displayed matches");
+    }
+
+    #[test]
+    fn backspace_on_an_empty_query_closes_the_prompt() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\n");
+        app.key(KeyCode::Char('/'));
+        app.key(KeyCode::Backspace);
+        assert!(app.search_prompt.is_none());
+        search(&mut app, "fo");
+        app.key(KeyCode::Backspace);
+        assert_eq!(app.search_prompt.as_ref().unwrap().query, "f");
+        app.key(KeyCode::Backspace);
+        assert!(app.search_prompt.is_some());
+        assert!(app.preview.as_ref().unwrap().search.is_none());
+        app.key(KeyCode::Backspace);
+        assert!(app.search_prompt.is_none());
+        assert!(app.preview.as_ref().unwrap().search.is_none());
+    }
+
+    #[test]
+    fn query_text_is_verbatim_and_only_the_global_quit_prefix_is_a_key() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "привет бй\nq,x\n");
+        app.key(KeyCode::Char('/'));
+        for c in "привет бй".chars() {
+            assert!(!app.key(KeyCode::Char(c)));
+        }
+        assert_eq!(app.search_prompt.as_ref().unwrap().query, "привет бй");
+        assert_eq!(app.cursor, (0, 0));
+        assert_eq!(matches(&app), [(0, 0, 9)]);
+        app.key(KeyCode::Esc);
+        app.key(KeyCode::Char('/'));
+        for c in "jq?:*".chars() {
+            assert!(!app.key(KeyCode::Char(c)));
+        }
+        assert!(app.help.is_none() && app.command.is_none());
+        assert_eq!(app.search_prompt.as_ref().unwrap().query, "jq?:*");
+        app.key(KeyCode::Esc);
+        // A failed quit prefix stays text; the complete prefix quits.
+        app.key(KeyCode::Char('/'));
+        assert!(!app.key(KeyCode::Char('q')));
+        assert!(!app.key(KeyCode::Char(',')));
+        assert!(!app.key(KeyCode::Char('x')));
+        assert_eq!(app.search_prompt.as_ref().unwrap().query, "q,x");
+        assert_eq!(app.cursor, (1, 0));
+        assert!(!app.key(KeyCode::Char(',')));
+        assert!(app.key(KeyCode::Char('q')));
+        // The query is capped at 256 characters.
+        let mut app = buffer(directory.path(), state.path(), "x\n");
+        app.key(KeyCode::Char('/'));
+        type_text(&mut app, &"й".repeat(300));
+        assert_eq!(
+            app.search_prompt.as_ref().unwrap().query.chars().count(),
+            256
+        );
+        assert!(app.marks.iter().all(|mark| !mark));
+    }
+
+    #[test]
+    fn search_needs_a_focused_preview() {
+        let directory = fixture();
+        change(directory.path());
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        app.key(KeyCode::Char('/'));
+        assert!(app.search_prompt.is_none() && app.navigation.is_none());
+        assert_eq!(app.status, "Open a file diff with enter/space to search");
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Tab);
+        assert_eq!(app.focus, Focus::Files);
+        app.key(KeyCode::Char('/'));
+        assert!(app.search_prompt.is_none() && app.navigation.is_none());
+        assert_eq!(app.status, "Focus the preview with tab to search");
+        app.key(KeyCode::Tab);
+        app.key(KeyCode::Char('/'));
+        assert!(app.search_prompt.is_some());
+        app.key(KeyCode::Esc);
+        // Symbol search results are not a searchable buffer.
+        search_symbols(&mut app);
+        app.key(KeyCode::Enter);
+        await_navigation(&mut app);
+        app.key(KeyCode::Char('/'));
+        assert!(app.search_prompt.is_none());
+        assert_eq!(app.status, "Search is unavailable in navigation results");
+    }
+
+    #[test]
+    fn symbol_search_moves_to_g_slash_in_vim_and_stays_on_slash_in_emacs() {
+        let directory = fixture();
+        change(directory.path());
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Char('g'));
+        app.key(KeyCode::Char('/'));
+        assert!(app.navigation.as_ref().is_some_and(|nav| nav.editing));
+        assert!(app.search_prompt.is_none());
+        app.key(KeyCode::Esc);
+        app.key(KeyCode::Char('?'));
+        assert!(app.help.is_some());
+        app.key(KeyCode::Esc);
+        assert_eq!(app.bindings.label(keybindings::Action::Search), "/");
+        assert_eq!(app.bindings.label(keybindings::Action::SearchSymbols), "g/");
+        app.bindings = config::Config::parse("[features]\nkeymap = 'emacs'\n")
+            .unwrap()
+            .bindings(None)
+            .unwrap();
+        assert_eq!(app.bindings.label(keybindings::Action::Search), "ctrl-s");
+        assert_eq!(app.bindings.label(keybindings::Action::SearchSymbols), "/");
+        app.key(KeyCode::Char('/'));
+        assert!(app.navigation.as_ref().is_some_and(|nav| nav.editing));
+        assert!(app.search_prompt.is_none());
+        app.key(KeyCode::Esc);
+        // Both actions are rebindable.
+        app.bindings = config::Config::parse("[keybindings]\nsearch = '.'\nsearch_symbols = 's'\n")
+            .unwrap()
+            .bindings(None)
+            .unwrap();
+        app.key(KeyCode::Char('s'));
+        assert!(app.navigation.is_some());
+        app.key(KeyCode::Esc);
+        app.key(KeyCode::Char('.'));
+        assert!(app.search_prompt.is_some());
+        app.key(KeyCode::Esc);
+        assert!(app.marks.iter().all(|mark| !mark));
+    }
+
+    #[test]
+    fn emacs_ctrl_s_searches_like_vim_slash() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\nbar foo\n");
+        app.bindings = config::Config::parse("[features]\nkeymap = 'emacs'\n")
+            .unwrap()
+            .bindings(None)
+            .unwrap();
+        app.key_event(KeyEvent::new(KeyCode::Char('s'), KeyModifiers::CONTROL));
+        assert!(app.search_prompt.is_some());
+        type_text(&mut app, "foo");
+        assert_eq!(app.cursor, (1, 4));
+        app.key(KeyCode::Enter);
+        assert_eq!(app.status, "/foo · 2/2");
+        app.key(KeyCode::Char('n'));
+        assert_eq!(app.cursor, (0, 0));
+    }
+
+    #[test]
+    fn toggling_after_changes_refreshes_a_literal_search() {
+        let directory = fixture();
+        change(directory.path());
+        let state = tempfile::tempdir().unwrap();
+        let mut app = application(directory.path(), state.path());
+        app.key(KeyCode::Enter);
+        app.viewport = (20, 80);
+        search(&mut app, "answer = 1");
+        app.key(KeyCode::Enter);
+        assert_eq!(matches(&app).len(), 2);
+        let patch = app.capture.items[0].patch.clone();
+        app.key(KeyCode::Char('a'));
+        assert_eq!(matches(&app).len(), 1);
+        assert_eq!(app.status, "/answer = 1 · 1 displayed match");
+        app.key(KeyCode::Char('a'));
+        assert_eq!(matches(&app).len(), 2);
+        assert_eq!(app.capture.items[0].patch, patch);
+        assert!(app.marks.iter().all(|mark| !mark));
     }
 }
