@@ -56,7 +56,9 @@ Vim keymap (default):
 | `a` | Toggle between the diff and the new side only |
 | `:set nowrap` | Toggle soft line wrapping in previews (saved in configuration) |
 | `:help` | Open in-app help |
-| `c` / `dc` | Add or edit / delete a comment on the line or the `v` selection |
+| `v` / `V` | Start, switch or end a characterwise / linewise selection |
+| `y` | Copy the selected code to the clipboard |
+| `c` / `dc` | Add or edit / delete a comment on the line or the selection |
 | `Alt-N` | Show notes for the selected file or current diff line |
 | `gd` / `gr` | Definition / references under the cursor |
 | `K` / `P` | Show the documentation / preview the definition |
@@ -75,8 +77,23 @@ counts. Use `:set cursorline` or `:set nocursorline` to show or hide a subtle
 underline on the selected file and the active diff cursor row. This setting is saved
 in the configuration file. Use `:set wrap` to enable wrapping and `:set nowrap` to toggle it; wrapping is saved too. `:set appearance.colorscheme=<name>` saves the theme.
 The Emacs keymap uses `Ctrl-N/P/B/F`, `Alt-.`, `Alt-?`, `Alt-,` and
-`Alt-X` instead. Shortcuts keep working with a Russian, Ukrainian or
+`Alt-X` instead, and `Ctrl-Space` / `Alt-W` to select and copy. Shortcuts keep working with a Russian, Ukrainian or
 Belarusian keyboard layout active, as with Vim's `langmap`.
+
+## Selecting and copying
+
+Selection works like Vim's visual mode in any preview: `v` selects characters,
+`V` whole lines, and motions and counts extend the selection. `y` copies it and
+ends the selection, `Esc` cancels, `c` comments on the lines it covers. Copied
+text is the original text: diff lines keep their `+`/`-`/space markers, selected
+hunk and file headers are copied as Git shows them, source views copy the
+source lines, and tabs, Unicode and backslashes stay as they are. Views without
+source lines, such as documentation or original Git output, copy their
+displayed text.
+
+Copying uses the OSC 52 terminal sequence, so it also works over SSH. The
+terminal has to allow clipboard writes (most do; in tmux, enable
+`set -g set-clipboard on`). Selections over 1 MiB are not copied.
 
 ## Review marks
 
@@ -101,8 +118,8 @@ review never writes to the repository, the index, refs or Git configuration.
 
 ## Comments
 
-Press `c` in a diff to comment on a line, a `v` range or the whole file (on
-its header). The comment editor wraps long lines to fit its window without
+Press `c` in a diff to comment on a line, a `v` or `V` selection or the whole
+file (on its header). The comment editor wraps long lines to fit its window without
 inserting line breaks, and supports readline cursor movement and editing
 shortcuts, including Ctrl-A/E/B/F/P/N and Alt-B/F. Comments are written to `review-<arguments>.comments` in the
 current directory: Markdown with front matter describing the comparison, and

@@ -293,6 +293,7 @@ fn terminal_smoke() {
     file_statistics(&ctx);
     marks_invalidation_and_compatibility(&ctx, &acceptance, left, right);
     comments(&ctx);
+    visual_selection(&ctx);
     switch_file_diffs(&ctx);
     local_telemetry(&ctx);
     keyboard_layouts(&ctx);
@@ -2703,6 +2704,137 @@ fn comments(ctx: &Ctx) {
     pty_passed(
         "line/range/header comments in Vim and Emacs keymaps, Enter save, Ctrl/Shift/Alt+Enter and Ctrl-J newlines, kitty keyboard push/pop, icons, edit, restart, outdated detection and file removal",
     );
+}
+
+/// Standard base64 with padding, as written in OSC 52 sequences.
+fn base64_decode(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::new();
+    let mut buffer = 0u32;
+    let mut bits = 0;
+    for byte in text.bytes().filter(|byte| *byte != b'=') {
+        let value = ALPHABET
+            .iter()
+            .position(|known| *known == byte)
+            .unwrap_or_else(|| panic!("invalid base64 {text:?}")) as u32;
+        buffer = (buffer << 6) | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((buffer >> bits) as u8);
+            buffer &= (1 << bits) - 1;
+        }
+    }
+    assert_eq!(text.len() % 4, 0, "unpadded base64 {text:?}");
+    bytes
+}
+
+/// Decoded texts of every OSC 52 clipboard write in raw terminal output.
+fn clipboard_writes(output: &[u8]) -> Vec<String> {
+    const START: &[u8] = b"\x1b]52;c;";
+    let mut writes = Vec::new();
+    let mut rest = output;
+    while let Some(at) = rest.windows(START.len()).position(|window| window == START) {
+        rest = &rest[at + START.len()..];
+        let end = rest
+            .iter()
+            .position(|byte| *byte == b'\x07')
+            .expect("OSC 52 ends with BEL");
+        let payload = std::str::from_utf8(&rest[..end]).unwrap();
+        writes.push(String::from_utf8(base64_decode(payload)).unwrap());
+        rest = &rest[end + 1..];
+    }
+    writes
+}
+
+fn visual_selection(ctx: &Ctx) {
+    // Story 29: Vim visual mode copies captured patch lines verbatim with OSC 52.
+    let repo = ctx.root.join("visual");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |words: &[&str]| ctx.git_in(&repo, words);
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Visual acceptance"]);
+    git(&["config", "user.email", "visual@example.invalid"]);
+    let filler = (4..=14)
+        .map(|n| format!("line {n}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let file = repo.join("a.txt");
+    write(&file, format!("start\nc\nd\n{filler}\nold 漢\nend\n"));
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    // Rows: 4 @@, 5 start, 6 +a<TAB>b, 7 c, 8 -d, 11 line 6, 12 @@, 13 line 12, 17 +foo bar.
+    write(
+        &file,
+        format!("start\na\tb\nc\n{filler}\nfoo bar 漢字\nend\n"),
+    );
+    let before = snapshot(&repo);
+    let state = ctx.state_snapshot();
+    let patch = String::from_utf8(git(&["diff", "HEAD"])).unwrap();
+    let header = patch
+        .lines()
+        .filter(|line| line.starts_with("@@ "))
+        .nth(1)
+        .expect("second hunk header")
+        .to_owned();
+
+    let mut session = ctx.session_in(&repo, &["--", "HEAD"]);
+    session.wait_text("Files");
+    session.send(b"\r");
+    session.wait_text("+foo bar");
+    session.send(b"6jV");
+    session.wait_text("-- VISUAL LINE -- y copies, c comments, Escape cancels");
+    session.send(b"jy");
+    session.wait_text("Copied 2 lines, 8 bytes");
+    // A count extends the selection across the second hunk's header.
+    session.send(b"4jV2jy");
+    let across = format!(" line 6\n{header}\n line 12\n");
+    session.wait_text(&format!("Copied 3 lines, {} bytes", across.len()));
+    session.send(b"G");
+    session.send(b"k0lv");
+    session.wait_text("-- VISUAL -- y copies");
+    session.send(b"ey");
+    session.wait_text("Copied 1 line, 3 bytes");
+    session.send(b"vj");
+    session.send(b"\x1b");
+    session.wait_text("Selection cancelled");
+    session.pump(0.3);
+    assert!(
+        session.text().contains("┌Diff"),
+        "Escape with a selection closed the diff"
+    );
+    session.send(b"y");
+    session.wait_text("Nothing selected to copy");
+    session.send(b",q");
+    session.finish(0);
+    assert_eq!(
+        clipboard_writes(&session.output),
+        ["+a\tb\n c\n", across.as_str(), "foo"]
+    );
+
+    let mut session = ctx.session_in(&repo, &["--keymap", "emacs", "--", "HEAD"]);
+    session.wait_text("Files");
+    session.send(b"\r");
+    session.wait_text("+foo bar");
+    session.send(&b"\x0e".repeat(6));
+    session.send(b"\x00");
+    session.wait_text("-- VISUAL -- alt-w copies");
+    session.send(b"\x0e");
+    session.send(b"\x1bw");
+    session.wait_text("Copied 2 lines, 6 bytes");
+    session.send(b",q");
+    session.finish(0);
+    // Starting on the prefix cell copies the `+`; ending on one copies its space.
+    assert_eq!(clipboard_writes(&session.output), ["+a\tb\n "]);
+
+    assert_same(&before, &snapshot(&repo), "visual selection repository");
+    assert_same(
+        &state,
+        &ctx.state_snapshot(),
+        "visual selection review state",
+    );
+    assert!(!repo.join("review-HEAD.comments").exists());
+    pty_passed("visual selection and copy");
 }
 
 /// A failed assertion inside a session must not leave its child running.

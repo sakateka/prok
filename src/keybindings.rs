@@ -51,7 +51,8 @@ actions! {
     ToggleAfterChanges => "toggle_after_changes",
     AnalysisDetails => "analysis_details", ToggleMark => "toggle_mark",
     CommandLine => "command_line", CommandPalette => "command_palette",
-    Comment => "comment", SelectRange => "select_range", DeleteComment => "delete_comment", ShowNotes => "show_notes",
+    Comment => "comment", SelectRange => "select_range", SelectLines => "select_lines", CopySelection => "copy_selection",
+    DeleteComment => "delete_comment", ShowNotes => "show_notes",
     NextFileDiff => "next_file_diff", PreviousFileDiff => "previous_file_diff",
 }
 #[derive(Clone)]
@@ -147,6 +148,8 @@ impl Bindings {
             (CommandLine, &[":"]),
             (CommandPalette, &["alt-p"]),
             (SelectRange, &["v"]),
+            (SelectLines, &["V"]),
+            (CopySelection, &["y"]),
         ];
         let emacs: &[(Action, &[&str])] = &[
             (GoToDefinition, &["alt-."]),
@@ -167,6 +170,7 @@ impl Bindings {
             (CommandLine, &["alt-x"]),
             (CommandPalette, &["alt-p"]),
             (SelectRange, &["ctrl-space"]),
+            (CopySelection, &["alt-w"]),
         ];
         for (action, labels) in
             defaults

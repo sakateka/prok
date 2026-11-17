@@ -7538,7 +7538,10 @@ fn help_is_modal_and_restores_the_exact_review() {
     app.key(KeyCode::Down);
     app.key(KeyCode::Enter);
     app.cursor = (2, 1);
-    app.selection = Some(1);
+    app.selection = Some(app::Selection {
+        anchor: (1, 0),
+        linewise: true,
+    });
     let before = screen(&mut app, 100, 24);
     let review = (
         app.marks.clone(),
@@ -11421,7 +11424,7 @@ fn wrapped_selection_and_comments_anchor_logical_lines() {
     app.cursor = (row, 60);
     app.keep_cursor_visible();
     screen(&mut app, 65, 15);
-    app.key(KeyCode::Char('v'));
+    app.key(KeyCode::Char('V'));
     app.key(KeyCode::Char('j'));
     assert_eq!(app.selected_rows(), Some((row, row + 1)));
     let rendered = screen(&mut app, 65, 15);
@@ -11793,4 +11796,407 @@ fn set_wrap_and_colorscheme_persist_and_failed_writes_do_not_change_them() {
     run_command(&mut app, "set appearance.colorscheme=Nord");
     assert_eq!(app.theme.name, "Dracula");
     assert!(app.status.contains("Cannot save colorscheme"));
+}
+
+mod visual_selection {
+    use super::*;
+    use crossterm::event::{KeyEvent, KeyModifiers};
+
+    const TAIL: &str = "tail tail tail tail tail tail tail tail tail tail tail tail tail tail tail";
+
+    /// `a.txt` has two hunks (a tab row, then a long Unicode row); `b.rs`
+    /// calls `helper`.
+    fn repository() -> tempfile::TempDir {
+        let directory = fixture();
+        let filler = (4..=14)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let helper = "fn helper() {\n\tlet _ = \"\\\\\";\n}\n\nfn caller() {\n    helper();\n";
+        std::fs::write(
+            directory.path().join("a.txt"),
+            format!("start\nc\nd\n{filler}\nold 漢\nend\n"),
+        )
+        .unwrap();
+        std::fs::write(directory.path().join("b.rs"), format!("{helper}}}\n")).unwrap();
+        git_run(directory.path(), &["add", "."]);
+        git_run(directory.path(), &["commit", "-qm", "selection"]);
+        std::fs::write(
+            directory.path().join("a.txt"),
+            format!("start\na\tb\nc\n{filler}\nfoo bar 漢字 {TAIL}\nend\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            directory.path().join("b.rs"),
+            format!("{helper}    helper();\n}}\n"),
+        )
+        .unwrap();
+        directory
+    }
+
+    /// Open the first diff (`a.txt`) with a laid-out viewport.
+    fn opened(directory: &Path, state: &Path) -> App {
+        let mut app = application(directory, state);
+        app.key(KeyCode::Enter);
+        screen(&mut app, 100, 30);
+        assert_eq!(app.capture.items[app.selected].name(), "a.txt");
+        app
+    }
+
+    /// Display row of a captured patch line in the ordinary diff view.
+    fn row(app: &App, line: &str) -> usize {
+        let patch = String::from_utf8(app.capture.items[app.selected].patch.clone()).unwrap();
+        patch
+            .split_terminator('\n')
+            .position(|text| text == line)
+            .unwrap_or_else(|| panic!("{line:?} missing from {patch}"))
+    }
+
+    fn at(app: &mut App, row: usize, cell: usize) {
+        app.cursor = (row, cell);
+        app.keep_cursor_visible();
+    }
+
+    fn keys(app: &mut App, text: &str) {
+        for character in text.chars() {
+            app.key(KeyCode::Char(character));
+        }
+    }
+
+    fn copied(app: &mut App) -> String {
+        app.clipboard
+            .take()
+            .unwrap_or_else(|| panic!("nothing copied: {}", app.status))
+    }
+
+    fn untouched(app: &App, directory: &Path) {
+        assert!(app.marks.iter().all(|mark| !mark));
+        assert!(app.comments.comments.is_empty());
+        assert!(!directory.join("review-HEAD.comments").exists());
+    }
+
+    #[test]
+    fn linewise_copies_patch_lines_with_prefixes_and_hunk_headers() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        let added = row(&app, "+a\tb");
+        assert_eq!(row(&app, " c"), added + 1);
+        assert_eq!(row(&app, "-d"), added + 2);
+        at(&mut app, added, 0);
+        keys(&mut app, "V");
+        assert!(
+            app.status.starts_with("-- VISUAL LINE -- "),
+            "{}",
+            app.status
+        );
+        keys(&mut app, "2jy");
+        assert_eq!(copied(&mut app), "+a\tb\n c\n-d\n");
+        assert!(app.selection.is_none());
+        assert_eq!(app.status, "Copied 3 lines, 11 bytes");
+        // Across hunks the `@@` row is copied as Git shows it.
+        let last = row(&app, " line 6");
+        assert!(row(&app, " line 12") == last + 2);
+        let patch = String::from_utf8(app.capture.items[0].patch.clone()).unwrap();
+        let header = patch.split_terminator('\n').nth(last + 1).unwrap();
+        assert!(header.starts_with("@@ "), "{header}");
+        at(&mut app, last, 0);
+        keys(&mut app, "Vjjy");
+        assert_eq!(copied(&mut app), format!(" line 6\n{header}\n line 12\n"));
+        // The after-changes view copies through its own row mapping.
+        keys(&mut app, "a");
+        assert!(app.preview.as_ref().unwrap().after_changes());
+        keys(&mut app, "gg");
+        keys(&mut app, "VGy");
+        let text = copied(&mut app);
+        assert!(text.starts_with("diff --git a/a.txt b/a.txt\n"), "{text:?}");
+        assert!(text.contains("\n start\n+a\tb\n c\n line 4\n"), "{text:?}");
+        assert!(
+            text.ends_with(&format!(" line 14\n+foo bar 漢字 {TAIL}\n end\n")),
+            "{text:?}"
+        );
+        assert!(
+            !text.contains("\n-d\n") && !text.contains("-old"),
+            "{text:?}"
+        );
+        // Header rows alone are copied verbatim too.
+        keys(&mut app, "a");
+        keys(&mut app, "ggVy");
+        assert_eq!(copied(&mut app), "diff --git a/a.txt b/a.txt\n");
+        untouched(&app, directory.path());
+    }
+
+    #[test]
+    fn characterwise_copies_whole_graphemes_in_either_direction() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        let unicode = row(&app, &format!("+foo bar 漢字 {TAIL}"));
+        at(&mut app, unicode, 1);
+        keys(&mut app, "v");
+        assert!(app.status.starts_with("-- VISUAL -- y copies, c comments"));
+        keys(&mut app, "ey");
+        assert_eq!(copied(&mut app), "foo");
+        assert_eq!(app.status, "Copied 1 line, 3 bytes");
+        assert!(app.selection.is_none());
+        // Starting on the prefix cell includes the marker.
+        keys(&mut app, "0vey");
+        assert_eq!(copied(&mut app), "+foo");
+        // Characters of a header row map onto the header itself.
+        let header = row(&app, "+++ b/a.txt");
+        at(&mut app, header, 4);
+        keys(&mut app, "v$y");
+        assert_eq!(copied(&mut app), "b/a.txt");
+        // Backward and forward selections of one range copy the same text.
+        at(&mut app, unicode, 7);
+        keys(&mut app, "vby");
+        assert_eq!(app.cursor, (unicode, 5));
+        let backward = copied(&mut app);
+        keys(&mut app, "vey");
+        assert_eq!(copied(&mut app), backward);
+        assert_eq!(backward, "bar");
+        // Ending on the second cell of a wide character copies all of it.
+        at(&mut app, unicode, 5);
+        keys(&mut app, "v5ly");
+        assert_eq!(copied(&mut app), "bar 漢");
+        // Tabs stay verbatim across rows; a prefix cell is column 0.
+        let tab = row(&app, "+a\tb");
+        at(&mut app, tab, 2);
+        keys(&mut app, "vjy");
+        assert_eq!(copied(&mut app), "\tb\n c");
+        at(&mut app, tab, 0);
+        keys(&mut app, "vy");
+        assert_eq!(copied(&mut app), "+");
+        untouched(&app, directory.path());
+    }
+
+    #[test]
+    fn visual_keys_toggle_switch_cancel_and_comment_like_vim() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        let tab = row(&app, "+a\tb");
+        at(&mut app, tab, 1);
+        keys(&mut app, "vVy");
+        assert_eq!(copied(&mut app), "+a\tb\n");
+        keys(&mut app, "VV");
+        assert!(app.selection.is_none());
+        assert_eq!(app.status, "Selection cancelled");
+        keys(&mut app, "Vv");
+        assert!(app.selection.is_some_and(|selection| !selection.linewise));
+        assert!(app.status.starts_with("-- VISUAL -- "), "{}", app.status);
+        keys(&mut app, "vv");
+        assert!(app.selection.is_some_and(|selection| !selection.linewise));
+        // Escape cancels without copying.
+        keys(&mut app, "j");
+        app.key(KeyCode::Esc);
+        assert!(app.selection.is_none() && app.clipboard.is_none());
+        assert_eq!(app.status, "Selection cancelled");
+        assert!(app.preview.is_some());
+        // `y` without a selection only hints.
+        keys(&mut app, "y");
+        assert!(app.clipboard.is_none());
+        assert!(
+            app.status
+                .contains("Nothing selected to copy; v or V starts"),
+            "{}",
+            app.status
+        );
+        // `c` comments the lines a characterwise selection covers.
+        at(&mut app, tab, 3);
+        keys(&mut app, "vjc");
+        let title = app.editor.as_ref().expect("comment editor").title.clone();
+        app.key(KeyCode::Esc);
+        at(&mut app, tab, 0);
+        keys(&mut app, "Vjc");
+        assert_eq!(app.editor.as_ref().unwrap().title, title);
+        app.key(KeyCode::Esc);
+        assert!(app.selection.is_none());
+        untouched(&app, directory.path());
+    }
+
+    #[test]
+    fn source_views_and_unmapped_buffers_copy_their_text() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        app.key(KeyCode::Esc);
+        keys(&mut app, "j");
+        app.key(KeyCode::Enter);
+        screen(&mut app, 100, 30);
+        let call = row(&app, "+    helper();");
+        at(&mut app, call, 5);
+        keys(&mut app, "gd");
+        await_navigation(&mut app);
+        app.key(KeyCode::Enter);
+        screen(&mut app, 100, 30);
+        let title = app.preview.as_ref().unwrap().title.clone().unwrap();
+        assert!(title.contains("b.rs"), "{title}");
+        assert_eq!(app.cursor.0, 0);
+        keys(&mut app, "jVy");
+        assert_eq!(copied(&mut app), "\tlet _ = \"\\\\\";\n");
+        keys(&mut app, "0v$y");
+        assert_eq!(copied(&mut app), "\tlet _ = \"\\\\\";");
+        // Switching sides replaces the file, so the selection ends.
+        keys(&mut app, "V[");
+        assert!(app.selection.is_none());
+        let title = app.preview.as_ref().unwrap().title.clone().unwrap();
+        assert!(title.contains("old b.rs"), "{title}");
+        // Outside a captured file diff (here flagged as the documentation
+        // view) the patch is never read: the rendered row is copied.
+        let mut app = opened(directory.path(), state.path());
+        let tab = row(&app, "+a\tb");
+        app.documentation = true;
+        at(&mut app, tab, 0);
+        keys(&mut app, "Vy");
+        assert_eq!(copied(&mut app), "+a   b\n");
+        // Original Git output has no source mapping: the rendered row is copied.
+        let mut app = App::new(
+            capture(directory.path(), &["--stat", "HEAD"]),
+            state::Store::at(
+                state.path(),
+                directory.path(),
+                &["--stat".into(), "HEAD".into()],
+            ),
+        );
+        screen(&mut app, 100, 30);
+        assert_eq!(app.focus, Focus::Preview);
+        keys(&mut app, "Vy");
+        let first = app.preview.as_ref().unwrap().lines[0].to_string();
+        assert!(first.contains("a.txt"), "{first}");
+        assert_eq!(copied(&mut app), format!("{first}\n"));
+        // Selecting needs a focused preview.
+        let mut app = application(directory.path(), state.path());
+        keys(&mut app, "v");
+        assert!(app.selection.is_none());
+        assert!(app.status.contains("Open a file diff"), "{}", app.status);
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Tab);
+        keys(&mut app, "V");
+        assert!(app.selection.is_none());
+        assert!(app.status.contains("Focus the preview"), "{}", app.status);
+        untouched(&app, directory.path());
+    }
+
+    #[test]
+    fn oversized_selections_are_refused() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        let row = "漢".repeat(4000);
+        let text = vec![row.as_str(); 100].join("\n");
+        assert!(text.len() > crate::clipboard::LIMIT);
+        app.preview = Some(preview::Preview::original(text.as_bytes(), &app.theme));
+        screen(&mut app, 100, 30);
+        keys(&mut app, "VGy");
+        assert!(app.clipboard.is_none());
+        assert_eq!(app.status, "Selection exceeds 1 MiB; nothing copied");
+        assert!(app.selection.is_some());
+        keys(&mut app, "ggy");
+        assert_eq!(copied(&mut app), format!("{row}\n"));
+    }
+
+    #[test]
+    fn emacs_mark_and_copy_match_vim_characterwise() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        let tab = row(&app, "+a\tb");
+        at(&mut app, tab, 5);
+        keys(&mut app, "vjy");
+        let vim = copied(&mut app);
+        assert_eq!(vim, "b\n c");
+        app.bindings =
+            keybindings::Bindings::new(keybindings::Keymap::Emacs, true, &Default::default())
+                .unwrap();
+        assert!(app.bindings.help().contains("select_lines: (disabled)\n"));
+        assert!(app.bindings.help().contains("copy_selection: alt-w\n"));
+        at(&mut app, tab, 5);
+        app.key_event(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::CONTROL));
+        assert!(app.status.starts_with("-- VISUAL -- alt-w copies"));
+        app.key_event(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL));
+        app.key_event(KeyEvent::new(KeyCode::Char('w'), KeyModifiers::ALT));
+        assert_eq!(copied(&mut app), vim);
+        assert!(app.selection.is_none());
+        let vim = keybindings::Bindings::default().help();
+        assert!(vim.contains("select_range: v\n"), "{vim}");
+        assert!(vim.contains("select_lines: V\n"), "{vim}");
+        assert!(vim.contains("copy_selection: y\n"), "{vim}");
+        untouched(&app, directory.path());
+    }
+
+    /// Whether the selection style covers each cell of a rendered row; the
+    /// trailing cell of a wide character carries no style of its own.
+    fn highlighted(
+        buffer: &ratatui::buffer::Buffer,
+        app: &App,
+        offset: usize,
+    ) -> Vec<Option<bool>> {
+        use unicode_width::UnicodeWidthStr;
+        let y = app.preview_area.y + offset as u16;
+        (0..app.viewport.1 as u16)
+            .map(|x| {
+                let trailing =
+                    x > 0 && buffer[(app.preview_area.x + x - 1, y)].symbol().width() > 1;
+                let cell = &buffer[(app.preview_area.x + x, y)];
+                (!trailing).then(|| cell.modifier.contains(Modifier::REVERSED))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn characterwise_highlight_follows_scroll_and_wrap() {
+        let directory = repository();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = opened(directory.path(), state.path());
+        app.config_path = Some(state.path().join("config.toml"));
+        let unicode = row(&app, &format!("+foo bar 漢字 {TAIL}"));
+        at(&mut app, unicode, 5);
+        keys(&mut app, "vj");
+        let end = app.cursor;
+        assert_eq!(end, (unicode + 1, 3));
+        let selected = |row: usize, cell: usize| (unicode, 5) <= (row, cell) && (row, cell) <= end;
+        // The narrow pane is scrollable horizontally.
+        screen(&mut app, 40, 30);
+        assert!(app.preview.as_ref().unwrap().width > app.viewport.1);
+        for left in [0, 2] {
+            app.left = left;
+            let buffer = screen(&mut app, 40, 30);
+            assert_eq!(app.left, left);
+            for row in [unicode, unicode + 1] {
+                let cells = highlighted(&buffer, &app, row - app.top);
+                let width = app.preview.as_ref().unwrap().lines[row].width();
+                for (x, on) in cells.iter().enumerate().take(width - left) {
+                    if let Some(on) = on {
+                        assert_eq!(*on, selected(row, left + x), "left {left}, {row}:{x}");
+                    }
+                }
+            }
+        }
+        app.left = 0;
+        run_command(&mut app, "set wrap");
+        assert!(app.wrap);
+        // A narrow terminal wraps the selected row into several segments.
+        let buffer = screen(&mut app, 100, 30);
+        let preview = app.preview.as_ref().unwrap();
+        let mut segments = 0;
+        for offset in 0..app.viewport.0 {
+            let Some((logical, start, finish)) =
+                preview.visual_segment(app.visual_top() + offset, app.viewport.1)
+            else {
+                continue;
+            };
+            if logical != unicode {
+                continue;
+            }
+            segments += 1;
+            let cells = highlighted(&buffer, &app, offset);
+            for (x, on) in cells.iter().enumerate().take(finish - start) {
+                if let Some(on) = on {
+                    assert_eq!(*on, selected(logical, start + x), "segment at {start}");
+                }
+            }
+        }
+        assert!(segments > 1, "{segments}");
+    }
 }

@@ -405,14 +405,33 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             })
             .collect();
         if let Some((first, last)) = app.selected_rows() {
+            // Characterwise selections cover inclusive cells; linewise whole rows.
+            let cells = app.selected_cells();
             for (offset, line) in lines.iter_mut().enumerate() {
-                if (first..=last).contains(&rows[offset].0) {
-                    if line.spans.is_empty() {
-                        line.spans.push(Span::raw(" "));
+                let (row, left) = rows[offset];
+                if !(first..=last).contains(&row) {
+                    continue;
+                }
+                let (from, to) = match cells {
+                    Some((start, end)) => (
+                        if row == start.0 { start.1 } else { 0 },
+                        if row == end.0 { end.1 } else { usize::MAX },
+                    ),
+                    None => (0, usize::MAX),
+                };
+                if line.spans.is_empty() {
+                    if from <= left && left <= to {
+                        line.spans.push(Span::styled(" ", app.theme.selection));
                     }
-                    for span in &mut line.spans {
+                    continue;
+                }
+                let mut column = left;
+                for span in &mut line.spans {
+                    let end = column + span.width();
+                    if column <= to && end > from {
                         span.style = span.style.patch(app.theme.selection);
                     }
+                    column = end;
                 }
             }
         }
@@ -1113,6 +1132,12 @@ pub fn run(app: &mut App) -> Result<()> {
         loop {
             app.poll_analysis();
             terminal.draw(|frame| draw(frame, app))?;
+            // Copied text reaches the terminal clipboard only between frames.
+            if let Some(text) = app.clipboard.take() {
+                let backend = terminal.backend_mut();
+                io::Write::write_all(backend, crate::clipboard::osc52(&text).as_bytes())?;
+                io::Write::flush(backend)?;
+            }
             if let Some(startup) = app.startup.take() {
                 let first_frame = crate::telemetry::since_start();
                 crate::telemetry::record(

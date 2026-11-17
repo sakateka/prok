@@ -373,6 +373,17 @@ impl Session {
                         if rest.len() < 2 || rest[1] == '[' {
                             break;
                         }
+                        // Operating system commands (such as OSC 52 clipboard
+                        // writes) end with BEL or ST and never draw.
+                        if rest[1] == ']' {
+                            let Some(end) = rest.iter().enumerate().position(|(at, ch)| {
+                                *ch == '\x07' || (*ch == '\\' && rest[at - 1] == '\x1b')
+                            }) else {
+                                break;
+                            };
+                            index += end + 1;
+                            continue;
+                        }
                         index += 2;
                     }
                 }

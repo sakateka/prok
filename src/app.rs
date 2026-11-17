@@ -28,6 +28,15 @@ pub struct Help {
     pub searching: bool,
 }
 
+/// An active Vim-style visual selection: from `anchor` to the cursor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    /// Display `(row, cell)` where the selection started.
+    pub anchor: (usize, usize),
+    /// Whole rows (`V`) rather than characters (`v`).
+    pub linewise: bool,
+}
+
 pub struct NotesPopup {
     pub text: String,
     pub scroll: u16,
@@ -93,8 +102,10 @@ pub struct App {
     pub comments: crate::comments::Store,
     pub notes: crate::notes::Notes,
     pub notes_popup: Option<NotesPopup>,
-    /// Display row where an active line-range selection started.
-    pub selection: Option<usize>,
+    /// The active visual selection.
+    pub selection: Option<Selection>,
+    /// Text copied by the last action, written as OSC 52 by the UI loop.
+    pub clipboard: Option<String>,
     pub editor: Option<crate::comments::Editor>,
     /// Startup phase timings, taken by the UI once the first frame is drawn.
     pub startup: Option<crate::telemetry::Startup>,
@@ -211,6 +222,7 @@ impl App {
             notes,
             notes_popup: None,
             selection: None,
+            clipboard: None,
             editor: None,
             startup: None,
             timed_navigation: None,
@@ -896,7 +908,9 @@ impl App {
                 );
             }
             ToggleMark => self.toggle_mark(),
-            SelectRange => self.select_range(),
+            SelectRange => self.select_range(false, buffer),
+            SelectLines => self.select_range(true, buffer),
+            CopySelection => self.copy_selection(),
             Comment => self.comment(),
             ShowNotes => self.show_notes(),
             DeleteComment => self.delete_comment(),
@@ -1844,6 +1858,8 @@ impl App {
         if let Some(id) = self.source {
             let path = self.capture.catalog.sources[id].path.clone();
             if let Some(other) = self.capture.catalog.find(side, &path) {
+                // The selection belongs to the side's file being replaced.
+                self.selection = None;
                 self.side = side;
                 self.source = Some(other);
                 self.preview = Some(Preview::source(
@@ -2098,25 +2114,203 @@ impl App {
 
     /// Inclusive displayed rows of the active selection.
     pub fn selected_rows(&self) -> Option<(usize, usize)> {
-        self.selection
-            .map(|start| (start.min(self.cursor.0), start.max(self.cursor.0)))
+        self.selection.map(|selection| {
+            let start = selection.anchor.0;
+            (start.min(self.cursor.0), start.max(self.cursor.0))
+        })
     }
 
-    fn select_range(&mut self) {
-        if self.selection.take().is_some() {
-            self.status = "Selection cancelled".into();
+    /// Ordered inclusive `(row, cell)` ends of a characterwise selection.
+    pub fn selected_cells(&self) -> Option<((usize, usize), (usize, usize))> {
+        let selection = self.selection.filter(|selection| !selection.linewise)?;
+        Some((
+            selection.anchor.min(self.cursor),
+            selection.anchor.max(self.cursor),
+        ))
+    }
+
+    /// Start, switch or end visual selection like Vim's `v` and `V`.
+    fn select_range(&mut self, linewise: bool, buffer: bool) {
+        if let Some(selection) = &mut self.selection {
+            if selection.linewise == linewise {
+                self.selection = None;
+                self.status = "Selection cancelled".into();
+            } else {
+                selection.linewise = linewise;
+                self.status = self.visual_status(linewise);
+            }
             return;
         }
-        match self.comment_target() {
-            Ok(_) => {
-                self.selection = Some(self.cursor.0);
-                self.status = format!(
-                    "Selecting lines: move to extend, {} comments, Escape cancels",
-                    self.bindings.label(Action::Comment)
-                );
+        if self.preview.is_none() {
+            self.status = format!(
+                "Open a file diff with {} to select",
+                self.bindings.label(Action::OpenDiffView)
+            );
+        } else if !buffer {
+            self.status = if self.navigation.is_some() {
+                "Selection is unavailable in navigation results".into()
+            } else {
+                format!(
+                    "Focus the preview with {} to select",
+                    self.bindings.label(Action::SwitchPane)
+                )
+            };
+        } else {
+            self.selection = Some(Selection {
+                anchor: self.cursor,
+                linewise,
+            });
+            self.status = self.visual_status(linewise);
+        }
+    }
+
+    fn visual_status(&self, linewise: bool) -> String {
+        let keys = [
+            (Action::CopySelection, "copies"),
+            (Action::Comment, "comments"),
+        ]
+        .into_iter()
+        .filter_map(|(action, text)| {
+            let label = self.bindings.label(action);
+            (!label.is_empty()).then(|| format!("{label} {text}"))
+        })
+        .chain(std::iter::once("Escape cancels".to_string()))
+        .collect::<Vec<_>>()
+        .join(", ");
+        format!("-- VISUAL{} -- {keys}", if linewise { " LINE" } else { "" })
+    }
+
+    /// Copy the selected original text to the clipboard and end the selection.
+    fn copy_selection(&mut self) {
+        let Some(selection) = self.selection else {
+            let starts = [Action::SelectRange, Action::SelectLines]
+                .into_iter()
+                .map(|action| self.bindings.label(action))
+                .filter(|label| !label.is_empty())
+                .collect::<Vec<_>>();
+            self.status = if starts.is_empty() {
+                "Nothing selected to copy".into()
+            } else {
+                format!(
+                    "Nothing selected to copy; {} starts a selection",
+                    starts.join(" or ")
+                )
+            };
+            return;
+        };
+        let (start, end) = if selection.linewise {
+            let (first, last) = self.selected_rows().expect("active selection");
+            ((first, 0), (last, 0))
+        } else {
+            self.selected_cells().expect("characterwise selection")
+        };
+        match self.selection_text(start, end, selection.linewise) {
+            Ok(copied) if copied.lines == 0 => {
+                self.selection = None;
+                self.status = "Nothing to copy: the selection has no source lines".into();
             }
+            Ok(copied) => {
+                self.selection = None;
+                let bytes = copied.text.len();
+                self.status = format!(
+                    "Copied {} line{}, {bytes} byte{}",
+                    copied.lines,
+                    if copied.lines == 1 { "" } else { "s" },
+                    if bytes == 1 { "" } else { "s" }
+                );
+                self.clipboard = Some(copied.text);
+            }
+            // The selection stays so it can be narrowed.
             Err(message) => self.status = message,
         }
+    }
+
+    /// Original text between two display positions of the current preview:
+    /// captured source lines in source views, captured patch lines verbatim
+    /// (prefixes and header rows included) in file diffs, and the rendered
+    /// text in buffers without a cell mapping or rows without an original.
+    fn selection_text(
+        &self,
+        start: (usize, usize),
+        end: (usize, usize),
+        linewise: bool,
+    ) -> Result<crate::clipboard::Copied, String> {
+        use crate::clipboard::{Row, extract};
+        use std::borrow::Cow;
+        let Some(preview) = &self.preview else {
+            return Err("Nothing to copy".into());
+        };
+        let rendered = |row: usize| {
+            preview.lines.get(row).map(|line| Row {
+                text: Cow::Owned(line.to_string()),
+                cells: None,
+            })
+        };
+        if preview.cells.is_empty() {
+            return extract(start, end, linewise, rendered);
+        }
+        if let Some(id) = self.source {
+            let Some(source) = self
+                .capture
+                .catalog
+                .sources
+                .get(id)
+                .and_then(|source| std::str::from_utf8(&source.bytes).ok())
+            else {
+                return extract(start, end, linewise, rendered);
+            };
+            let lines: Vec<&str> = source.split_terminator('\n').collect();
+            return extract(start, end, linewise, |row| {
+                lines
+                    .get(row)
+                    .zip(preview.cells.get(row))
+                    .map(|(text, cells)| Row {
+                        text: Cow::Borrowed(*text),
+                        cells: Some(Cow::Borrowed(cells.as_slice())),
+                    })
+                    .or_else(|| rendered(row))
+            });
+        }
+        // Only a captured file diff renders the selected item's patch; the
+        // documentation and analysis views have no patch rows behind them.
+        let patch = self
+            .file_diff_open()
+            .then(|| self.capture.items.get(self.selected))
+            .flatten()
+            .and_then(|item| std::str::from_utf8(&item.patch).ok());
+        let Some(patch) = patch else {
+            return extract(start, end, linewise, rendered);
+        };
+        let lines: Vec<&str> = patch.split_terminator('\n').collect();
+        let patch_rows = preview.patch_rows();
+        let original = |row: usize| {
+            let line = *lines.get((*patch_rows.get(row)?)?)?;
+            let cells = preview.cells.get(row)?;
+            // Source rows map cells to columns after the `+`/`-`/space prefix,
+            // whose own cell is column 0; header rows map onto the line itself.
+            let source_line = preview
+                .locations
+                .get(row)
+                .is_some_and(|location| *location != (None, None));
+            let cells = cells
+                .iter()
+                .map(|cell| {
+                    if source_line {
+                        Some(cell.map_or(0, |scalar| scalar + 1))
+                    } else {
+                        *cell
+                    }
+                })
+                .collect();
+            Some(Row {
+                text: Cow::Borrowed(line),
+                cells: Some(Cow::Owned(cells)),
+            })
+        };
+        // Appended rows such as Git stderr have no patch line.
+        extract(start, end, linewise, |row| {
+            original(row).or_else(|| rendered(row))
+        })
     }
 
     fn comment(&mut self) {
