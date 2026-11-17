@@ -9586,6 +9586,67 @@ fn gruvbox_baby_is_the_default_with_orange_black_search_matches() {
     );
 }
 
+#[test]
+fn every_theme_has_a_distinct_readable_current_search_match() {
+    let current = |bg, fg| {
+        ratatui::style::Style::default()
+            .bg(bg)
+            .fg(fg)
+            .add_modifier(Modifier::BOLD)
+    };
+    let classic = theme::Theme::classic();
+    assert_eq!(
+        classic.current_match,
+        current(Color::Rgb(255, 175, 0), Color::Rgb(0, 0, 0))
+    );
+    assert_eq!(
+        theme::Theme::gruvbox_baby().current_match,
+        current(Color::Rgb(0xb8, 0xbb, 0x26), Color::Rgb(0, 0, 0))
+    );
+    // Colors are apart when their luminance differs as much as the theme
+    // requires of readable text.
+    let luminance = |color| match color {
+        Color::Rgb(r, g, b) => Some(0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32),
+        _ => None,
+    };
+    let apart = |a, b| match (luminance(a), luminance(b)) {
+        (Some(a), Some(b)) => (a - b).abs() >= 48.0,
+        _ => a != b,
+    };
+    for name in theme::Theme::names() {
+        let theme = theme::Theme::named(name).unwrap();
+        let style = theme.current_match;
+        let (Some(bg), Some(fg)) = (style.bg, style.fg) else {
+            panic!("{name}: {style:?}");
+        };
+        assert!(style.add_modifier.contains(Modifier::BOLD), "{name}");
+        assert!(!style.add_modifier.contains(Modifier::REVERSED), "{name}");
+        // A reversed selection over text shows its color as the background.
+        let captures: Vec<_> = (0..=u8::MAX).filter_map(|i| theme.capture(i)).collect();
+        assert!(!captures.contains(&bg), "{name}: {bg:?} is a capture color");
+        assert_ne!(
+            Some(bg),
+            theme.default_fg,
+            "{name}: {bg:?} is the foreground"
+        );
+        for other in [theme.search_bg, theme.added_bg, theme.removed_bg] {
+            assert_ne!(bg, other, "{name}");
+        }
+        assert!(apart(bg, theme.search_bg), "{name}: {bg:?} near matches");
+        assert!(apart(fg, bg), "{name}: unreadable {fg:?} on {bg:?}");
+    }
+    // Themes without true colors fall back to the classic current match.
+    for name in ["ansi", "base16", "base16-256"] {
+        let theme = theme::Theme::named(name).unwrap();
+        assert_eq!(theme.current_match, classic.current_match, "{name}");
+    }
+    // Themes whose own highlight is too faint use the classic one as well.
+    let github = theme::Theme::named("GitHub").unwrap();
+    assert_eq!(github.current_match, classic.current_match);
+    let dracula = theme::Theme::named("Dracula").unwrap();
+    assert_ne!(dracula.current_match, classic.current_match);
+}
+
 fn fallback_fg(view: &preview::Preview, token: &str) -> Option<Color> {
     let line = view
         .lines
@@ -12639,5 +12700,276 @@ mod live_search {
         assert_eq!(matches(&app).len(), 2);
         assert_eq!(app.capture.items[0].patch, patch);
         assert!(app.marks.iter().all(|mark| !mark));
+    }
+
+    /// How a search match is drawn on a real frame.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Drawn {
+        Current,
+        Ordinary,
+        Hidden,
+    }
+    use Drawn::{Current, Hidden, Ordinary};
+
+    /// Screen positions of the displayed cells `cells` of logical `row`, as
+    /// laid out by the last draw.
+    fn on_screen(app: &App, row: usize, cells: std::ops::Range<usize>) -> Vec<(u16, u16)> {
+        let preview = app.preview.as_ref().unwrap();
+        let area = app.preview_area;
+        let visual_top = app.visual_top();
+        cells
+            .filter_map(|cell| {
+                let (y, x) = if app.wrap {
+                    let (visual, column) = preview.visual_position(row, cell, app.viewport.1);
+                    (visual.checked_sub(visual_top)?, column)
+                } else {
+                    (row.checked_sub(app.top)?, cell.checked_sub(app.left)?)
+                };
+                (y < area.height as usize && x < area.width as usize)
+                    .then(|| (area.x + x as u16, area.y + y as u16))
+            })
+            .collect()
+    }
+
+    fn current_cell(theme: &theme::Theme, cell: &ratatui::buffer::Cell) -> bool {
+        Some(cell.bg) == theme.current_match.bg
+            && Some(cell.fg) == theme.current_match.fg
+            && cell.modifier.contains(Modifier::BOLD)
+    }
+
+    /// Draw the app and tell how each search match is drawn: every displayed
+    /// cell in the current-match style, every one in the ordinary match
+    /// colors, or none displayed.
+    fn drawn(app: &mut App) -> Vec<Drawn> {
+        let rendered = screen(app, 60, 12);
+        let theme = app.theme;
+        let Some(search) = app.preview.as_ref().unwrap().search.clone() else {
+            return Vec::new();
+        };
+        search
+            .matches
+            .iter()
+            .map(|m| {
+                let cells: Vec<_> = on_screen(app, m.row, m.start..m.end)
+                    .into_iter()
+                    .map(|position| rendered[position].clone())
+                    .collect();
+                let ordinary = |cell: &ratatui::buffer::Cell| {
+                    cell.bg == theme.search_bg
+                        && theme.search_fg.is_none_or(|fg| cell.fg == fg)
+                        && !current_cell(&theme, cell)
+                };
+                if cells.is_empty() {
+                    Hidden
+                } else if cells.iter().all(|cell| current_cell(&theme, cell)) {
+                    Current
+                } else if cells.iter().all(ordinary) {
+                    Ordinary
+                } else {
+                    panic!("{m:?} is drawn inconsistently: {cells:?}")
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn enter_draws_the_match_under_the_cursor_as_current() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "x\nfoo\nbar foo\nfoo\n");
+        search(&mut app, "foo");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (1, 0));
+        let before = (app.cursor, app.status.clone(), matches(&app));
+        assert_eq!(drawn(&mut app), [Current, Ordinary, Ordinary]);
+        // Display only: search results, cursor, status and review state stay.
+        assert_eq!((app.cursor, app.status.clone(), matches(&app)), before);
+        assert_eq!(app.status, "/foo · 1/3");
+        assert!(app.marks.iter().all(|mark| !mark));
+        assert!(state.path().read_dir().unwrap().next().is_none());
+        // The current match is bold black on bright green in gruvbox-baby.
+        let rendered = screen(&mut app, 60, 12);
+        let cell = &rendered[on_screen(&app, 1, 0..1)[0]];
+        assert_eq!(cell.bg, Color::Rgb(0xb8, 0xbb, 0x26));
+        assert_eq!(cell.fg, Color::Rgb(0, 0, 0));
+        assert!(cell.modifier.contains(Modifier::BOLD));
+        let cell = &rendered[on_screen(&app, 3, 0..1)[0]];
+        assert_eq!(cell.bg, Color::Rgb(0xd6, 0x5d, 0x0e));
+        assert!(!cell.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn next_and_previous_move_the_current_match_with_the_cursor() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "x\nfoo\nbar foo\nfoo\n");
+        search(&mut app, "foo");
+        app.key(KeyCode::Enter);
+        app.key(KeyCode::Char('n'));
+        assert_eq!(app.cursor, (2, 4));
+        assert_eq!(drawn(&mut app), [Ordinary, Current, Ordinary]);
+        app.key(KeyCode::Char('n'));
+        assert_eq!(drawn(&mut app), [Ordinary, Ordinary, Current]);
+        app.key(KeyCode::Char('n'));
+        assert_eq!(drawn(&mut app), [Current, Ordinary, Ordinary]);
+        app.key(KeyCode::Char('N'));
+        assert_eq!(app.cursor, (3, 0));
+        assert_eq!(drawn(&mut app), [Ordinary, Ordinary, Current]);
+        app.key(KeyCode::Char('N'));
+        assert_eq!(drawn(&mut app), [Ordinary, Current, Ordinary]);
+        assert_eq!(app.status, "/foo · 2/3");
+    }
+
+    #[test]
+    fn typing_marks_the_match_the_cursor_jumped_to_and_escape_restores() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(
+            directory.path(),
+            state.path(),
+            "alpha needle\nbeta\nNeedle gamma\ndelta needle\n",
+        );
+        app.cursor = (0, 8);
+        app.key(KeyCode::Char('*'));
+        assert_eq!(app.cursor, (3, 6));
+        assert_eq!(drawn(&mut app), [Ordinary, Current]);
+        search(&mut app, "nee");
+        assert!(app.search_prompt.is_some());
+        assert_eq!(app.cursor, (0, 6));
+        assert_eq!(drawn(&mut app), [Current, Ordinary, Ordinary]);
+        type_text(&mut app, "d");
+        assert_eq!(drawn(&mut app), [Current, Ordinary, Ordinary]);
+        // Escape restores the previous search and its current match.
+        app.key(KeyCode::Esc);
+        assert_eq!(app.cursor, (3, 6));
+        assert_eq!(drawn(&mut app), [Ordinary, Current]);
+    }
+
+    #[test]
+    fn star_and_hash_mark_the_occurrence_the_cursor_moves_to() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo bar\nbar foo\nfoo\n");
+        app.cursor = (1, 5);
+        app.key(KeyCode::Char('*'));
+        assert_eq!(app.cursor, (2, 0));
+        assert_eq!(drawn(&mut app), [Ordinary, Ordinary, Current]);
+        app.key(KeyCode::Char('#'));
+        assert_eq!(app.cursor, (1, 4));
+        assert_eq!(drawn(&mut app), [Ordinary, Current, Ordinary]);
+    }
+
+    #[test]
+    fn a_cursor_off_every_match_leaves_none_current() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "foo\nbar\nfoo bar foo\n");
+        search(&mut app, "foo");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (2, 0));
+        assert_eq!(drawn(&mut app), [Ordinary, Current, Ordinary]);
+        app.key(KeyCode::Char('k'));
+        assert_eq!(app.cursor, (1, 0));
+        assert_eq!(drawn(&mut app), [Ordinary, Ordinary, Ordinary]);
+        app.key(KeyCode::Char('j'));
+        assert_eq!(drawn(&mut app), [Ordinary, Current, Ordinary]);
+        app.key(KeyCode::Char('w'));
+        assert_eq!(app.cursor, (2, 4));
+        assert_eq!(drawn(&mut app), [Ordinary, Ordinary, Ordinary]);
+        app.key(KeyCode::Char('w'));
+        assert_eq!(drawn(&mut app), [Ordinary, Ordinary, Current]);
+    }
+
+    #[test]
+    fn a_cursor_inside_a_match_keeps_it_current() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "x\nneedle here\n");
+        search(&mut app, "needle");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (1, 0));
+        app.key(KeyCode::Char('l'));
+        app.key(KeyCode::Char('l'));
+        assert_eq!(app.cursor, (1, 2));
+        assert_eq!(drawn(&mut app), [Current]);
+        app.key(KeyCode::Char('$'));
+        assert_eq!(drawn(&mut app), [Ordinary]);
+        // The match containing a cell: from its start to before its end.
+        let search = app.preview.as_ref().unwrap().search.clone().unwrap();
+        let found = Some(search.matches[0]);
+        assert_eq!(search.current((1, 0)), found);
+        assert_eq!(search.current((1, 5)), found);
+        assert_eq!(search.current((1, 6)), None);
+        assert_eq!(search.current((0, 0)), None);
+        assert_eq!(search.current((2, 0)), None);
+    }
+
+    #[test]
+    fn wrapped_and_scrolled_matches_keep_the_current_color_where_visible() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "x\n");
+        screen(&mut app, 60, 12);
+        let width = app.viewport.1;
+        // The first match crosses the wrap boundary; the second is far right.
+        let text = format!(
+            "{}needle\n{}needle\n",
+            "a".repeat(width - 3),
+            "b".repeat(2 * width)
+        );
+        app.preview = Some(preview::Preview::original(
+            text.as_bytes(),
+            &theme::Theme::default(),
+        ));
+        app.set_line_wrap(true);
+        search(&mut app, "needle");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (0, width - 3));
+        assert_eq!(drawn(&mut app), [Current, Ordinary]);
+        let segments: std::collections::BTreeSet<_> = on_screen(&app, 0, width - 3..width + 3)
+            .into_iter()
+            .map(|(_, y)| y)
+            .collect();
+        assert_eq!(segments.len(), 2, "the match does not wrap");
+        app.key(KeyCode::Char('n'));
+        assert_eq!(drawn(&mut app), [Ordinary, Current]);
+        // Horizontally scrolled: only the first cell of the current match and
+        // the end of the other one are visible.
+        app.set_line_wrap(false);
+        assert_eq!(drawn(&mut app), [Ordinary, Current]);
+        assert_eq!(app.left, width + 1);
+        assert_eq!(on_screen(&app, 1, 2 * width..2 * width + 6).len(), 1);
+        assert_eq!(on_screen(&app, 0, width - 3..width + 3).len(), 2);
+        app.key(KeyCode::Char('l'));
+        app.key(KeyCode::Char('l'));
+        assert_eq!(drawn(&mut app), [Hidden, Current]);
+        assert_eq!(on_screen(&app, 1, 2 * width..2 * width + 6).len(), 3);
+    }
+
+    #[test]
+    fn a_visual_selection_is_drawn_over_the_current_match() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let mut app = buffer(directory.path(), state.path(), "x\nfoo needle\n");
+        search(&mut app, "needle");
+        app.key(KeyCode::Enter);
+        assert_eq!(app.cursor, (1, 4));
+        app.key(KeyCode::Char('v'));
+        app.key(KeyCode::Char('l'));
+        assert_eq!(app.cursor, (1, 5));
+        let rendered = screen(&mut app, 60, 12);
+        let theme = app.theme;
+        let cells = on_screen(&app, 1, 4..10);
+        assert_eq!(cells.len(), 6);
+        for (offset, position) in cells.into_iter().enumerate() {
+            let cell = &rendered[position];
+            // The selection wins on the cells it covers, over the current match.
+            assert!(current_cell(&theme, cell), "{offset}: {cell:?}");
+            assert_eq!(
+                cell.modifier.contains(Modifier::REVERSED),
+                offset < 2,
+                "{offset}: {cell:?}"
+            );
+        }
     }
 }

@@ -13,14 +13,15 @@ use std::time::{Duration, Instant};
 
 use unicode_width::UnicodeWidthChar;
 
-/// A cell foreground: an indexed palette entry or a 24-bit RGB color.
+/// A cell foreground or background: an indexed palette entry or a 24-bit RGB
+/// color.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Fg {
     Indexed(i64),
     Rgb(i64, i64, i64),
 }
 
-/// `None` is the terminal default foreground.
+/// `None` is the terminal default foreground or background.
 pub type Color = Option<Fg>;
 
 pub const fn idx(index: i64) -> Color {
@@ -191,7 +192,9 @@ pub struct Session {
     pending: String,
     pub cells: HashMap<(i64, i64), char>,
     pub colors: HashMap<(i64, i64), Color>,
+    backgrounds: HashMap<(i64, i64), Color>,
     foreground: Color,
+    background: Color,
     pub row: i64,
     pub col: i64,
     pub cursor_visible: bool,
@@ -257,7 +260,9 @@ impl Session {
             pending: String::new(),
             cells: HashMap::new(),
             colors: HashMap::new(),
+            backgrounds: HashMap::new(),
             foreground: None,
+            background: None,
             row: 0,
             col: 0,
             cursor_visible: true,
@@ -399,9 +404,12 @@ impl Session {
                 let width = ch.width().unwrap_or(1) as i64;
                 self.cells.insert((self.row, self.col), ch);
                 self.colors.insert((self.row, self.col), self.foreground);
+                self.backgrounds
+                    .insert((self.row, self.col), self.background);
                 for offset in 1..width {
                     self.cells.remove(&(self.row, self.col + offset));
                     self.colors.remove(&(self.row, self.col + offset));
+                    self.backgrounds.remove(&(self.row, self.col + offset));
                 }
                 self.col += width;
             }
@@ -435,21 +443,34 @@ impl Session {
                 let mut i = 0;
                 while i < numbers.len() {
                     let n = numbers[i];
-                    if n == 0 || n == 39 {
+                    // Extended colors: 38 sets the foreground, 48 the background.
+                    let extended = |color: Color, session: &mut Session| {
+                        if n == 38 {
+                            session.foreground = color;
+                        } else {
+                            session.background = color;
+                        }
+                    };
+                    if n == 0 {
                         self.foreground = None;
+                        self.background = None;
+                    } else if n == 39 {
+                        self.foreground = None;
+                    } else if n == 49 {
+                        self.background = None;
                     } else if (30..=37).contains(&n) {
                         self.foreground = idx(n - 30);
                     } else if (90..=97).contains(&n) {
                         self.foreground = idx(n - 90 + 8);
+                    } else if (40..=47).contains(&n) {
+                        self.background = idx(n - 40);
+                    } else if (100..=107).contains(&n) {
+                        self.background = idx(n - 100 + 8);
                     } else if (n == 38 || n == 48) && i + 2 < numbers.len() && numbers[i + 1] == 5 {
-                        if n == 38 {
-                            self.foreground = idx(numbers[i + 2]);
-                        }
+                        extended(idx(numbers[i + 2]), self);
                         i += 2;
                     } else if (n == 38 || n == 48) && i + 4 < numbers.len() && numbers[i + 1] == 2 {
-                        if n == 38 {
-                            self.foreground = rgb(numbers[i + 2], numbers[i + 3], numbers[i + 4]);
-                        }
+                        extended(rgb(numbers[i + 2], numbers[i + 3], numbers[i + 4]), self);
                         i += 4;
                     }
                     i += 1;
@@ -497,6 +518,13 @@ impl Session {
             .colors
             .get(&(row as i64, col as i64))
             .unwrap_or_else(|| panic!("no color at {row},{col}\n{}", self.text()))
+    }
+
+    pub fn background(&self, row: usize, col: usize) -> Color {
+        *self
+            .backgrounds
+            .get(&(row as i64, col as i64))
+            .unwrap_or_else(|| panic!("no background at {row},{col}\n{}", self.text()))
     }
 
     pub fn wait_text(&mut self, text: &str) {

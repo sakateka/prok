@@ -79,7 +79,8 @@ underline on the selected file and the active diff cursor row. This setting is s
 in the configuration file. Use `:set wrap` to enable wrapping and `:set nowrap` to toggle it; wrapping is saved too. `:set appearance.colorscheme=<name>` saves the theme.
 `/` searches literal text in the focused preview like Vim's incremental search:
 the cursor jumps to the next match while you type and every match is
-highlighted. A lowercase query ignores case; any capital letter makes it
+highlighted, the one under the cursor in a distinct color (also after `n` / `N`
+and `*` / `#`). A lowercase query ignores case; any capital letter makes it
 case-sensitive. `Enter` keeps the search for `n` / `N` (an empty query repeats
 the previous search) and `Esc` restores the cursor and scroll position.
 The Emacs keymap uses `Ctrl-N/P/B/F`, `Alt-.`, `Alt-?`, `Alt-,` and

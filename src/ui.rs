@@ -404,6 +404,26 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     .next()
             })
             .collect();
+        // The match under the cursor is drawn over the ordinary match colors.
+        if let Some(current) = preview
+            .search
+            .as_ref()
+            .and_then(|search| search.current(app.cursor))
+        {
+            for (line, &(row, left)) in lines.iter_mut().zip(&rows) {
+                if row != current.row {
+                    continue;
+                }
+                let mut column = left;
+                for span in &mut line.spans {
+                    let end = column + span.width();
+                    if column < current.end && end > current.start {
+                        span.style = span.style.patch(app.theme.current_match);
+                    }
+                    column = end;
+                }
+            }
+        }
         if let Some((first, last)) = app.selected_rows() {
             // Characterwise selections cover inclusive cells; linewise whole rows.
             let cells = app.selected_cells();

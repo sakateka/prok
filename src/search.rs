@@ -144,6 +144,16 @@ impl BufferSearch {
         }
     }
 
+    /// The match containing the `cursor` cell: the current match, drawn
+    /// distinctly. Matches are sorted and never overlap.
+    pub fn current(&self, (row, column): (usize, usize)) -> Option<Match> {
+        let before = self
+            .matches
+            .partition_point(|m| (m.row, m.start) <= (row, column));
+        let candidate = self.matches.get(before.checked_sub(1)?)?;
+        (candidate.row == row && column < candidate.end).then_some(*candidate)
+    }
+
     pub fn next(&self, cursor: (usize, usize), reverse: bool, count: usize) -> Option<Match> {
         let len = self.matches.len();
         if len == 0 {

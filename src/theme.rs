@@ -132,6 +132,9 @@ pub struct Theme {
     pub search_bg: Color,
     /// Foreground of search matches; `None` keeps the matched text color.
     pub search_fg: Option<Color>,
+    /// The search match under the cursor, like Neovim's CurSearch: drawn
+    /// over the ordinary match colors.
+    pub current_match: Style,
     pub reviewed_mark: Color,
     pub pending_mark: Color,
     pub reviewed_name: Color,
@@ -172,6 +175,7 @@ impl Theme {
             hunk: Color::Cyan,
             search_bg: Color::Rgb(80, 65, 0),
             search_fg: None,
+            current_match: current_match(Color::Rgb(255, 175, 0), Color::Rgb(0, 0, 0)),
             reviewed_mark: Color::Gray,
             pending_mark: Color::Yellow,
             reviewed_name: Color::DarkGray,
@@ -212,6 +216,9 @@ impl Theme {
             // The Neovim search style: orange background, black text.
             search_bg: Color::Rgb(0xd6, 0x5d, 0x0e),
             search_fg: Some(Color::Rgb(0, 0, 0)),
+            // The match under the cursor: bright green, a color no capture or
+            // the foreground uses, so a reversed selection never looks like it.
+            current_match: current_match(Color::Rgb(0xb8, 0xbb, 0x26), Color::Rgb(0, 0, 0)),
             reviewed_mark: comment,
             pending_mark: soft_yellow,
             reviewed_name: comment,
@@ -327,13 +334,45 @@ impl Theme {
             &["markup.changed", "diff.changed", "constant.numeric"],
             Color::Yellow,
         );
-        let search_bg = settings
+        let highlight = settings
             .find_highlight
             .and_then(rgb)
-            .or_else(|| rgb_of(warning))
+            .or_else(|| rgb_of(warning));
+        let search_bg = highlight
             .and_then(|color| tint(color, 0.4))
             .filter(|color| *color != added_bg && *color != removed_bg)
             .unwrap_or(classic.search_bg);
+        // The match under the cursor uses the same highlight untinted, as
+        // far from the ordinary match background as text must be from its
+        // background, with the theme background (or black) as readable text.
+        // A reversed selection shows text colors as its background, so the
+        // current match never takes a capture color or the foreground.
+        let usable = |color: &Color| {
+            ![search_bg, added_bg, removed_bg].contains(color)
+                && !captures.contains(&Some(*color))
+                && default_fg != Some(*color)
+                && readable(*color, Some(search_bg))
+        };
+        let current_match = highlight
+            .filter(|color| background.is_some() && usable(color))
+            .and_then(|current| {
+                background
+                    .into_iter()
+                    .chain([Color::Rgb(0, 0, 0)])
+                    .find(|text| readable(*text, Some(current)))
+                    .map(|text| self::current_match(current, text))
+            })
+            .or_else(|| {
+                // The classic amber, or a deeper orange where light matches
+                // are too close to amber.
+                [
+                    classic.current_match,
+                    self::current_match(Color::Rgb(205, 85, 0), Color::Rgb(0, 0, 0)),
+                ]
+                .into_iter()
+                .find(|style| style.bg.is_some_and(|bg| usable(&bg)))
+            })
+            .unwrap_or(classic.current_match);
         let mut accent = settings
             .accent
             .and_then(terminal_color)
@@ -368,6 +407,7 @@ impl Theme {
             ),
             search_bg,
             search_fg: None,
+            current_match,
             reviewed_mark: reviewed,
             pending_mark: pending,
             reviewed_name,
@@ -466,6 +506,14 @@ fn readable(color: Color, background: Option<Color>) -> bool {
         (Some(color), Some(background)) => (color - background).abs() >= 48.0,
         _ => true,
     }
+}
+
+/// Bold `foreground` text on `background` for the search match under the cursor.
+fn current_match(background: Color, foreground: Color) -> Style {
+    Style::default()
+        .bg(background)
+        .fg(foreground)
+        .add_modifier(Modifier::BOLD)
 }
 
 fn rgb_of(color: Color) -> Option<Color> {

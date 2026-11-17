@@ -96,6 +96,14 @@ fn token_color(session: &Session, row_text: &str, token: &str) -> Color {
     )
 }
 
+fn token_background(session: &Session, row_text: &str, token: &str) -> Color {
+    let (row, line) = find_line(session, row_text);
+    session.background(
+        row,
+        char_index(&line, row_text).unwrap() + char_index(row_text, token).unwrap(),
+    )
+}
+
 fn status_row(session: &Session) -> String {
     session.lines()[28].clone()
 }
@@ -2878,6 +2886,16 @@ fn live_buffer_search(ctx: &Ctx) {
     write(&config, "[appearance]\ncolorscheme = \"gruvbox-baby\"\n");
     let config = path_str(&config);
     let highlight = rgb(0, 0, 0);
+    // Story 34: the match under the cursor is bright green, the others orange.
+    let (current, ordinary) = (rgb(0xb8, 0xbb, 0x26), rgb(0xd6, 0x5d, 0x0e));
+    let backgrounds = |session: &Session| {
+        [
+            ("+alpha needle", "needle"),
+            ("+Needle gamma", "Needle"),
+            ("+delta needle", "needle"),
+        ]
+        .map(|(row_text, token)| token_background(session, row_text, token))
+    };
     let at = |session: &Session, row_text: &str, token: &str| {
         let (column, row) = locate(session, row_text);
         (
@@ -2911,19 +2929,44 @@ fn live_buffer_search(ctx: &Ctx) {
         );
     }
     assert!(!session.text().contains("candidates"), "a popup opened");
-    // The preview cursor already follows the first match while typing.
+    // The preview cursor already follows the first match while typing, and
+    // that match is drawn as the current one.
     let typed = metrics(&session);
     assert_ne!(typed, opened, "the cursor did not move while typing");
+    assert_eq!(
+        backgrounds(&session),
+        [current, ordinary, ordinary],
+        "{}",
+        session.text()
+    );
     session.send(b"dle\r");
     session.wait_text("/needle · 1/3");
     assert_eq!(metrics(&session), typed);
     assert_eq!(cursor(&session), at(&session, "+alpha needle", "needle"));
+    assert_eq!(
+        backgrounds(&session),
+        [current, ordinary, ordinary],
+        "{}",
+        session.text()
+    );
     session.send(b"n");
     session.wait_text("/needle · 2/3");
     assert_eq!(cursor(&session), at(&session, "+Needle gamma", "Needle"));
+    assert_eq!(
+        backgrounds(&session),
+        [ordinary, current, ordinary],
+        "{}",
+        session.text()
+    );
     session.send(b"N");
     session.wait_text("/needle · 1/3");
     assert_eq!(cursor(&session), at(&session, "+alpha needle", "needle"));
+    assert_eq!(
+        backgrounds(&session),
+        [current, ordinary, ordinary],
+        "{}",
+        session.text()
+    );
     // Escape restores the cursor, scroll, status and previous search.
     let searched = view(&session);
     let searched_at = metrics(&session);
@@ -2948,6 +2991,12 @@ fn live_buffer_search(ctx: &Ctx) {
     assert_eq!(
         token_color(&session, "+delta needle", "needle"),
         highlight,
+        "{}",
+        session.text()
+    );
+    assert_eq!(
+        backgrounds(&session),
+        [current, ordinary, ordinary],
         "{}",
         session.text()
     );
@@ -2985,6 +3034,18 @@ fn live_buffer_search(ctx: &Ctx) {
     session.pump(0.3);
     assert_eq!(cursor(&session), at(&session, "+Needle gamma", "Needle"));
     assert_eq!(token_color(&session, "+alpha needle", "needle"), highlight);
+    assert_eq!(
+        backgrounds(&session),
+        [ordinary, current, ordinary],
+        "{}",
+        session.text()
+    );
+    // Off every match, all matches share the ordinary background.
+    let matched = metrics(&session);
+    session.send(b"j");
+    session.pump(0.3);
+    assert_ne!(metrics(&session), matched, "the cursor did not move");
+    assert_eq!(backgrounds(&session), [ordinary; 3], "{}", session.text());
     session.send(b",q");
     session.finish(0);
 
