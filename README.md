@@ -1,9 +1,9 @@
-# review
+# prok
 
 A terminal UI for reviewing Git diffs locally, with GitHub-style "viewed"
 marks that survive restarts.
 
-Run `review` with ordinary `git diff` arguments, go through the files, and
+Run `prok` with ordinary `git diff` arguments, go through the files, and
 mark each one as reviewed. When you come back after the branches have moved,
 marks stay on files whose content did not change and are dropped from files
 that did.
@@ -26,21 +26,24 @@ Requires Rust 1.95 or newer.
 cargo install --path . --locked
 ```
 
+The executable is named `prok`. Existing configuration, state, notes, comments,
+and the `review-classic` theme retain their previous names for compatibility.
+
 ## Usage
 
 Everything after the first `--` goes to `git diff` unchanged, including Git's
 own `--` path separator:
 
 ```sh
-review -- HEAD                  # working tree against HEAD
-review -- --cached              # staged changes
-review -- main feature          # two branches
-review -- main...feature        # changes since the merge base
-review -- main feature -- src/  # limited to a path
-review --keymap emacs -- HEAD
+prok -- HEAD                  # working tree against HEAD
+prok -- --cached              # staged changes
+prok -- main feature          # two branches
+prok -- main...feature        # changes since the merge base
+prok -- main feature -- src/  # limited to a path
+prok --keymap emacs -- HEAD
 ```
 
-`review --help` lists every action with its current key bindings.
+`prok --help` lists every action with its current key bindings.
 
 ## Keys
 
@@ -125,7 +128,7 @@ has not changed. Positions are clamped to the viewport when resized.
 The file list summary shows totals for the comparison and `current` additions
 and deletions for the selected file.
 
-review never writes to the repository, the index, refs or Git configuration.
+prok never writes to the repository, the index, refs or Git configuration.
 
 ## Comments
 
@@ -139,7 +142,7 @@ and any whose lines have changed are flagged as outdated.
 
 ## Notes
 
-At startup, review reads `review.notes` from the repository or worktree root.
+At startup, prok reads `review.notes` from the repository or worktree root.
 Each note starts with a header containing a root-relative path and one-based
 line and character positions. The following lines contain its text:
 
@@ -152,12 +155,12 @@ multiple lines.
 ```
 
 A text line cannot begin with `#`, which starts a new header. Notes are
-read-only in review. 📝 marks files and new-side diff lines with notes; it
+read-only in prok. 📝 marks files and new-side diff lines with notes; it
 appears to the left of 💬 when both are present. Press `Alt-N` to show all
 notes for the selected file, or the notes on the current diff line. Scroll
 with arrows, Page Up/Down or the mouse wheel; `Esc` closes the window.
 Note and comment markers on the diff line under the cursor are highlighted.
-Run `review --help notes` for the notes format and controls.
+Run `prok --help notes` for the notes format and controls.
 
 ## Code navigation
 
@@ -223,10 +226,10 @@ current session.
 
 ## Telemetry
 
-review appends timings of startup and code navigation to
+prok appends timings of startup and code navigation to
 `$XDG_STATE_HOME/review/telemetry.jsonl`, to help with performance work.
 It contains only durations and counts, never paths, names or arguments.
-Nothing leaves your machine, because review has no network code. The file is
+Nothing leaves your machine, because prok has no network code. The file is
 rotated at 5 MiB. Turn it off with `[telemetry] enabled = false`.
 
 ## Development

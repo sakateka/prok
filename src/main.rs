@@ -22,8 +22,8 @@ mod ui;
 use anyhow::{Result, bail};
 use std::{ffi::OsString, io::IsTerminal};
 
-const HELP: &str = "review [--help | --version] [--keymap vim|emacs] [--config PATH] -- [git diff arguments]\n\nReview a captured Git comparison. Git's own -- path separator is preserved.\nConfigure [features] keymap/readline, [appearance] colorscheme, [keyboard] layouts/langmap\nand [keybindings] action=\"key\" in --config or $XDG_CONFIG_HOME/review/config.toml (fallback $HOME/.config/review/config.toml).\nCLI keymap overrides config. Overrides replace all defaults; \"\" disables an action.\nKeys: characters, named keys (enter, esc, space, down), ctrl-/alt- chords, sequences (gd).\n\n";
-const NOTES_HELP: &str = "Notes\n\nPut review.notes in the repository or worktree root. Review reads it at startup.\nEach note begins with #path:line:char; paths are relative to that root and\nline and character numbers start at 1. Following lines are the note text;\na text line cannot start with #. Start another note with another header.\n\nExample:\n  #src/main.rs:12:3\n  Check this branch.\n  #src/lib.rs:5:1\n  Another note.\n\n📝 marks files and diff lines with notes. Press Alt+N on a file to see its\nnotes or on a diff line to see that line's notes. Esc closes the window;\nUp/Down and PageUp/PageDown scroll. The show_notes binding is configurable.\n";
+const HELP: &str = "prok [--help | --version] [--keymap vim|emacs] [--config PATH] -- [git diff arguments]\n\nReview a captured Git comparison. Git's own -- path separator is preserved.\nConfigure [features] keymap/readline, [appearance] colorscheme, [keyboard] layouts/langmap\nand [keybindings] action=\"key\" in --config or $XDG_CONFIG_HOME/review/config.toml (fallback $HOME/.config/review/config.toml).\nCLI keymap overrides config. Overrides replace all defaults; \"\" disables an action.\nKeys: characters, named keys (enter, esc, space, down), ctrl-/alt- chords, sequences (gd).\n\n";
+const NOTES_HELP: &str = "Notes\n\nPut review.notes in the repository or worktree root. prok reads it at startup.\nEach note begins with #path:line:char; paths are relative to that root and\nline and character numbers start at 1. Following lines are the note text;\na text line cannot start with #. Start another note with another header.\n\nExample:\n  #src/main.rs:12:3\n  Check this branch.\n  #src/lib.rs:5:1\n  Another note.\n\n📝 marks files and diff lines with notes. Press Alt+N on a file to see its\nnotes or on a diff line to see that line's notes. Esc closes the window;\nUp/Down and PageUp/PageDown scroll. The show_notes binding is configurable.\n";
 
 fn help(keymap: Option<keybindings::Keymap>, config: Option<&std::path::Path>) -> Result<String> {
     let loaded = config::Config::load(config)?;
@@ -46,7 +46,7 @@ fn help(keymap: Option<keybindings::Keymap>, config: Option<&std::path::Path>) -
             keybindings::Keymap::Emacs => "search_symbols",
         }
     ));
-    text.push_str("\nBuffer search (search): literal text, smartcase (a capital letter matches case exactly);\nthe cursor follows the next match while typing and every match is highlighted. Enter keeps\nit for search_next/search_previous (an empty query repeats the last one), Escape restores.\nSymbol query (search_symbols): Enter submits, Escape returns, Backspace deletes.\nIn-app help: / searches bindings, arrows select, Escape closes.\nEscape cancels pending sequences/counts. Ctrl-C safely exits.\nClick selects/positions; double-click opens; wheel scrolls.\nMarks are saved under $XDG_STATE_HOME/review, or $HOME/.local/state/review.\nLocal startup and go-to-definition/references timings (no paths or names) are appended to\ntelemetry.jsonl there; [telemetry] enabled = false in the config turns them off.\nVisual selection: select_range is characterwise and select_lines linewise (pressing the same\nkey again ends it, the other switches mode); motions and counts extend it. copy_selection\ncopies the original text (diff lines with their +/- markers and headers, as Git shows them)\nto the clipboard with an OSC 52 terminal sequence (tmux needs set-clipboard on); Escape cancels.\nComments (comment, delete_comment) are saved to review-<summary>.comments\nin the launch directory. Comment editor: Enter (or Ctrl-S) saves; Ctrl+Enter, Shift+Enter,\nAlt+Enter or Ctrl-J inserts a newline; Escape (or Ctrl-G) cancels.\nNotes from the worktree's review.notes: Alt+N opens them; see review --help notes.\nReviewing requires system Git and an interactive terminal.\n");
+    text.push_str("\nBuffer search (search): literal text, smartcase (a capital letter matches case exactly);\nthe cursor follows the next match while typing and every match is highlighted. Enter keeps\nit for search_next/search_previous (an empty query repeats the last one), Escape restores.\nSymbol query (search_symbols): Enter submits, Escape returns, Backspace deletes.\nIn-app help: / searches bindings, arrows select, Escape closes.\nEscape cancels pending sequences/counts. Ctrl-C safely exits.\nClick selects/positions; double-click opens; wheel scrolls.\nMarks are saved under $XDG_STATE_HOME/review, or $HOME/.local/state/review.\nLocal startup and go-to-definition/references timings (no paths or names) are appended to\ntelemetry.jsonl there; [telemetry] enabled = false in the config turns them off.\nVisual selection: select_range is characterwise and select_lines linewise (pressing the same\nkey again ends it, the other switches mode); motions and counts extend it. copy_selection\ncopies the original text (diff lines with their +/- markers and headers, as Git shows them)\nto the clipboard with an OSC 52 terminal sequence (tmux needs set-clipboard on); Escape cancels.\nComments (comment, delete_comment) are saved to review-<summary>.comments\nin the launch directory. Comment editor: Enter (or Ctrl-S) saves; Ctrl+Enter, Shift+Enter,\nAlt+Enter or Ctrl-J inserts a newline; Escape (or Ctrl-G) cancels.\nNotes from the worktree's review.notes: Alt+N opens them; see prok --help notes.\nReviewing requires system Git and an interactive terminal.\n");
     text.push_str(
         "\nCommand line (command_line): Enter runs, Escape cancels, Tab/Shift-Tab complete.\n",
     );
@@ -123,7 +123,7 @@ fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Cli> {
                     config,
                 });
             }
-            _ => bail!("place Git diff arguments after review's --; see review --help"),
+            _ => bail!("place Git diff arguments after prok's --; see prok --help"),
         }
     }
     if help {
@@ -153,7 +153,7 @@ fn run() -> Result<i32> {
             return Ok(0);
         }
         Cli::Version => {
-            println!("review {}", env!("CARGO_PKG_VERSION"));
+            println!("prok {}", env!("CARGO_PKG_VERSION"));
             return Ok(0);
         }
         Cli::Review {
@@ -173,7 +173,7 @@ fn run() -> Result<i32> {
     let capture = git::capture(&cwd, &args)?;
     let capture_time = phase.elapsed();
     if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() {
-        bail!("review requires an interactive terminal (use git diff for piped output)");
+        bail!("prok requires an interactive terminal (use git diff for piped output)");
     }
     let phase = std::time::Instant::now();
     let store = state::Store::for_session(&capture.cwd, &capture.args)?;
@@ -196,7 +196,7 @@ fn run() -> Result<i32> {
     });
     ui::run(&mut app)?;
     if let Err(error) = app.save_positions() {
-        eprintln!("review: cannot save cursor position: {error:#}");
+        eprintln!("prok: cannot save cursor position: {error:#}");
     }
     Ok(app.capture.status.code().unwrap_or(1))
 }
@@ -205,7 +205,7 @@ fn main() {
     match run() {
         Ok(status) => std::process::exit(status),
         Err(error) => {
-            eprintln!("review: {error:#}");
+            eprintln!("prok: {error:#}");
             std::process::exit(1);
         }
     }

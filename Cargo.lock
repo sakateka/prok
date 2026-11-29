@@ -1399,6 +1399,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "prok"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arborium-just",
+ "arborium-meson",
+ "crossterm",
+ "libc",
+ "ratatui",
+ "riptags",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "signal-hook 0.4.6",
+ "similar",
+ "tempfile",
+ "toml",
+ "toml_edit",
+ "tree-sitter",
+ "tree-sitter-bash",
+ "tree-sitter-c",
+ "tree-sitter-cpp",
+ "tree-sitter-go",
+ "tree-sitter-highlight",
+ "tree-sitter-json",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-toml-ng",
+ "tree-sitter-yaml",
+ "tree-sitter-zig",
+ "two-face",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
 name = "psm"
 version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1582,42 +1618,6 @@ name = "regex-syntax"
 version = "0.8.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
-
-[[package]]
-name = "review"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "arborium-just",
- "arborium-meson",
- "crossterm",
- "libc",
- "ratatui",
- "riptags",
- "serde",
- "serde_json",
- "sha2 0.11.1",
- "signal-hook 0.4.6",
- "similar",
- "tempfile",
- "toml",
- "toml_edit",
- "tree-sitter",
- "tree-sitter-bash",
- "tree-sitter-c",
- "tree-sitter-cpp",
- "tree-sitter-go",
- "tree-sitter-highlight",
- "tree-sitter-json",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-toml-ng",
- "tree-sitter-yaml",
- "tree-sitter-zig",
- "two-face",
- "unicode-segmentation",
- "unicode-width",
-]
 
 [[package]]
 name = "riptags"

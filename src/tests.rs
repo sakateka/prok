@@ -9396,7 +9396,7 @@ fn notes_help_is_a_separate_cli_topic() {
         Cli::HelpNotes
     );
     assert!(NOTES_HELP.contains("#path:line:char"));
-    assert!(help(None, None).unwrap().contains("review --help notes"));
+    assert!(help(None, None).unwrap().contains("prok --help notes"));
 }
 
 #[test]

@@ -251,7 +251,7 @@ fn terminal_smoke() {
             );
             std::fs::canonicalize(path).unwrap()
         }
-        None => PathBuf::from(env!("CARGO_BIN_EXE_review")),
+        None => PathBuf::from(env!("CARGO_BIN_EXE_prok")),
     };
     let test_binary = std::env::var_os("REVIEW_TEST_BINARY").map(|path| {
         let path = PathBuf::from(path);
@@ -268,7 +268,7 @@ fn terminal_smoke() {
         );
     }
     let git = which("git");
-    for (option, expected) in [("--help", "review ["), ("--version", "review ")] {
+    for (option, expected) in [("--help", "prok ["), ("--version", "prok ")] {
         let output = Command::new(&binary)
             .arg(option)
             .stdin(Stdio::null())
@@ -811,7 +811,7 @@ fn colors_themes_and_command_line(ctx: &mut Ctx) {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert!(
         result.status.code() == Some(1)
-            && stderr.starts_with("review: ")
+            && stderr.starts_with("prok: ")
             && stderr.contains("\"nope\""),
         "{stderr}"
     );
@@ -1215,7 +1215,7 @@ fn config_and_keymaps(ctx: &Ctx) {
         let result = ctx.run(&["--config", explicit, "--", "HEAD"], Some(repo));
         let stderr = String::from_utf8_lossy(&result.stderr);
         assert!(
-            !result.status.success() && stderr.contains("review:"),
+            !result.status.success() && stderr.contains("prok:"),
             "{invalid:?} {stderr}"
         );
         assert!(
@@ -3758,7 +3758,7 @@ fn line_wrap_and_help_terminal() {
         .unwrap();
     let binary = std::env::var_os("REVIEW_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_review")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
     let ctx = setup(
         std::fs::canonicalize(binary).unwrap(),
         None,
@@ -3806,7 +3806,7 @@ fn cursor_reopens_last_diff_after_restart() {
         .unwrap();
     let binary = std::env::var_os("REVIEW_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_review")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
     let ctx = setup(
         std::fs::canonicalize(binary).unwrap(),
         None,
@@ -3849,7 +3849,7 @@ fn comment_editor_readline_moves_cursor_and_edits_text() {
         .unwrap();
     let binary = std::env::var_os("REVIEW_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_review")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
     let ctx = setup(
         std::fs::canonicalize(binary).unwrap(),
         None,
@@ -3885,7 +3885,7 @@ fn comment_delete_removes_character_at_cursor() {
         .unwrap();
     let binary = std::env::var_os("REVIEW_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_review")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
     let ctx = setup(
         std::fs::canonicalize(binary).unwrap(),
         None,
@@ -3910,7 +3910,7 @@ fn notes_open_with_alt_n_and_escape_returns_to_review() {
         .unwrap();
     let binary = std::env::var_os("REVIEW_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_review")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
     let ctx = setup(
         std::fs::canonicalize(binary).unwrap(),
         None,
@@ -3943,7 +3943,7 @@ fn help_search_starts_with_slash_and_uses_bottom_terminal_row() {
         .unwrap();
     let binary = std::env::var_os("REVIEW_BINARY")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_review")));
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
     let ctx = setup(
         std::fs::canonicalize(binary).unwrap(),
         None,
