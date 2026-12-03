@@ -48,7 +48,7 @@ actions! {
     GoToReferences => "go_to_references", GoBack => "go_back", OldSide => "old_side", NewSide => "new_side",
     ShowDocumentation => "show_documentation",
     PreviewDefinition => "preview_definition",
-    ToggleAfterChanges => "toggle_after_changes",
+    ToggleAfterChanges => "toggle_after_changes", OpenFullFile => "open_full_file",
     AnalysisDetails => "analysis_details", ToggleMark => "toggle_mark",
     CommandLine => "command_line", CommandPalette => "command_palette",
     Comment => "comment", SelectRange => "select_range", SelectLines => "select_lines", CopySelection => "copy_selection",
@@ -111,6 +111,7 @@ impl Bindings {
             (PreviewDefinition, &["P"]),
             (ToggleMark, &["m"]),
             (ToggleAfterChanges, &["a"]),
+            (OpenFullFile, &["f"]),
             (SearchWord, &["*"]),
             (SearchWordBackward, &["#"]),
             (SearchNext, &["n"]),
@@ -175,12 +176,22 @@ impl Bindings {
             (SelectRange, &["ctrl-space"]),
             (CopySelection, &["alt-w"]),
         ];
+        // A newly added default must not make existing custom bindings invalid.
+        let full_file_claimed = overrides.iter().try_fold(false, |claimed, (name, label)| {
+            if name == OpenFullFile.name() || label.is_empty() {
+                Ok(claimed)
+            } else {
+                Ok::<_, anyhow::Error>(claimed || collides(&parse_keys(label)?, &parse_keys("f")?))
+            }
+        })?;
         for (action, labels) in
             defaults
                 .iter()
                 .chain(if keymap == Keymap::Vim { vim } else { emacs })
         {
-            if !overrides.contains_key(action.name()) {
+            if !overrides.contains_key(action.name())
+                && !(*action == OpenFullFile && full_file_claimed)
+            {
                 for label in *labels {
                     bindings.push(Binding {
                         action: *action,

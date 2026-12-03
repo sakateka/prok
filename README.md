@@ -57,6 +57,7 @@ Vim keymap (default):
 | `Tab` | Switch pane |
 | `m` | Toggle the file's reviewed mark |
 | `a` | Toggle between the diff and the new side only |
+| `f` | Open the complete captured file at the current diff line; press again to return |
 | `:set nowrap` | Toggle soft line wrapping in previews (saved in configuration) |
 | `:help` | Open in-app help |
 | `v` / `V` | Start, switch or end a characterwise / linewise selection |
@@ -128,6 +129,12 @@ for the current comparison, and the last file reopens on restart if its diff
 has not changed. Positions are clamped to the viewport when resized.
 The file list summary shows totals for the comparison and `current` additions
 and deletions for the selected file.
+
+In a diff, `f` opens the captured old or new file corresponding to the cursor
+line; on a context line it uses the selected side (`[` / `]`). On a header it
+opens the selected side at the start of the file. `f`, `Esc`, or `Ctrl-O`
+returns to the diff. Source views have the same display limits and availability
+as code navigation; unavailable captured content is reported in the status bar.
 
 prok never writes to the repository, the index, refs or Git configuration.
 

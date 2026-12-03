@@ -2815,6 +2815,161 @@ fn navigation_controls_open_candidates_go_back_choose_old_side_and_never_mark() 
     assert!(app.marks.iter().all(|mark| !mark));
     assert!(!state_dir.path().read_dir().unwrap().any(|_| true));
 }
+
+#[test]
+fn full_file_opens_captured_side_at_diff_line_and_returns_to_the_same_view() {
+    let directory = fixture();
+    change(directory.path());
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut app = application(directory.path(), state_dir.path());
+    // The full file must come from the comparison, not a later working-tree edit.
+    std::fs::write(directory.path().join("one.rs"), "later edit\n").unwrap();
+    app.key(KeyCode::Enter);
+    screen(&mut app, 100, 20);
+    let removed = app
+        .preview
+        .as_ref()
+        .unwrap()
+        .locations
+        .iter()
+        .position(|location| *location == (Some(2), None))
+        .unwrap();
+    app.cursor = (removed, 2);
+    let original_cursor = app.cursor;
+    app.key(KeyCode::Char('f'));
+    let preview = app.preview.as_ref().unwrap();
+    assert!(preview.title.as_deref().unwrap().contains("old one.rs"));
+    assert_eq!(app.cursor.0, 1);
+    assert!(screen_text(&screen(&mut app, 100, 20)).contains("answer = 1"));
+    app.key(KeyCode::Esc);
+    assert_eq!(app.cursor, original_cursor);
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .locations
+            .contains(&(Some(2), None))
+    );
+
+    let added = app
+        .preview
+        .as_ref()
+        .unwrap()
+        .locations
+        .iter()
+        .position(|location| *location == (None, Some(2)))
+        .unwrap();
+    app.cursor = (added, 2);
+    app.key(KeyCode::Char('f'));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref()
+            .unwrap()
+            .contains("new one.rs")
+    );
+    assert!(screen_text(&screen(&mut app, 100, 20)).contains("answer = 100"));
+    app.key(KeyCode::Char('f'));
+    assert_eq!(app.cursor.0, added);
+    assert!(app.marks.iter().all(|marked| !marked));
+}
+
+#[test]
+fn full_file_uses_selected_side_for_context_and_reports_missing_source() {
+    let directory = fixture();
+    change(directory.path());
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut app = application(directory.path(), state_dir.path());
+    app.key(KeyCode::Enter);
+    let context = app
+        .preview
+        .as_ref()
+        .unwrap()
+        .locations
+        .iter()
+        .position(|location| *location == (Some(1), Some(1)))
+        .unwrap();
+    app.cursor = (context, 0);
+    app.key(KeyCode::Char('['));
+    app.key(KeyCode::Char('f'));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref()
+            .unwrap()
+            .contains("old one.rs")
+    );
+    app.key(KeyCode::Char(']'));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref()
+            .unwrap()
+            .contains("new one.rs")
+    );
+    app.key(KeyCode::Esc);
+    app.capture.items[app.selected].captured_sources = None;
+    app.key(KeyCode::Char('f'));
+    assert!(app.status.contains("source unavailable"));
+    assert_eq!(app.cursor.0, context);
+}
+
+#[test]
+fn full_file_opens_non_navigation_files_and_deleted_files() {
+    let directory = fixture();
+    std::fs::write(directory.path().join("readme.md"), "first\nold\nlast\n").unwrap();
+    git_run(directory.path(), &["add", "readme.md"]);
+    git_run(directory.path(), &["commit", "-qm", "add markdown"]);
+    std::fs::write(directory.path().join("readme.md"), "first\nnew\nlast\n").unwrap();
+    std::fs::remove_file(directory.path().join("one.rs")).unwrap();
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut app = application(directory.path(), state_dir.path());
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('f'));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref()
+            .unwrap()
+            .contains("old one.rs")
+    );
+    app.key(KeyCode::Esc);
+    app.key(KeyCode::Esc);
+    app.key(KeyCode::Char('j'));
+    app.key(KeyCode::Enter);
+    app.key(KeyCode::Char('f'));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref()
+            .unwrap()
+            .contains("new readme.md")
+    );
+    app.key(KeyCode::Char('g'));
+    app.key(KeyCode::Char('d'));
+    assert!(app.status.contains("not indexed"));
+    assert!(screen_text(&screen(&mut app, 100, 20)).contains("first"));
+    app.key(KeyCode::Char('['));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .title
+            .as_deref()
+            .unwrap()
+            .contains("old readme.md")
+    );
+}
 #[test]
 fn navigation_selection_changes_cannot_publish_obsolete_worker_results() {
     let directory = fixture();

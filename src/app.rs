@@ -151,6 +151,7 @@ pub struct App {
     pub status: String,
     state_error: bool,
     worker: Worker,
+    indexed_sources: usize,
     generation: u64,
     pending: Option<Request>,
     pub navigation: Option<Navigation>,
@@ -160,6 +161,7 @@ pub struct App {
     pub definition_preview: bool,
     /// The preview was opened as a captured file diff (see `file_diff_open`).
     file_diff: bool,
+    full_file: bool,
     center_preview_on_layout: Option<(usize, usize)>,
     pub cursor: (usize, usize),
     history: Vec<View>,
@@ -237,6 +239,7 @@ struct View {
     documentation: bool,
     definition_preview: bool,
     file_diff: bool,
+    full_file: bool,
     center_preview_on_layout: Option<(usize, usize)>,
     focus: Focus,
     status: String,
@@ -283,9 +286,11 @@ impl App {
             }
             Preview::original(&output, &theme)
         });
+        let indexed_sources = capture.catalog.sources.len();
         let worker = Worker::start(capture.catalog.clone());
         let mut app = Self {
             worker,
+            indexed_sources,
             generation: 0,
             pending: None,
             navigation: None,
@@ -294,6 +299,7 @@ impl App {
             documentation: false,
             definition_preview: false,
             file_diff: false,
+            full_file: false,
             center_preview_on_layout: None,
             cursor: (0, 0),
             file_area: Rect::default(),
@@ -954,6 +960,7 @@ impl App {
                 if self.popup_navigation()
                     || self.documentation
                     || self.definition_preview
+                    || self.full_file
                     || self.navigation.as_ref().is_some_and(|nav| {
                         matches!(
                             nav.operation,
@@ -967,6 +974,7 @@ impl App {
                 if self.popup_navigation()
                     || self.documentation
                     || self.definition_preview
+                    || self.full_file
                     || self.navigation.as_ref().is_some_and(|nav| {
                         matches!(
                             nav.operation,
@@ -1018,6 +1026,8 @@ impl App {
             NewSide => self.change_side(ComparedSide::New),
             OpenDiffView if self.navigation.is_some() => self.open_candidate(),
             OpenDiffView => self.open_diff(),
+            OpenFullFile if self.full_file && self.navigation.is_none() => self.back(),
+            OpenFullFile => self.open_full_file(),
             NextFileDiff => self.switch_file_diff(true),
             PreviousFileDiff => self.switch_file_diff(false),
             SwitchPane if self.preview.is_some() && self.capture.unavailable.is_none() => {
@@ -1554,6 +1564,7 @@ impl App {
         if let Some(item) = self.capture.items.get(self.selected) {
             self.center_preview_on_layout = None;
             self.source = None;
+            self.full_file = false;
             self.cursor = (0, 0);
             self.navigation = None;
             self.selection = None;
@@ -1586,6 +1597,125 @@ impl App {
         } else if self.capture.unavailable.is_some() {
             self.status = "File actions are unavailable in original-output mode".into();
         }
+    }
+
+    fn open_full_file(&mut self) {
+        if !self.file_diff_open() || self.focus != Focus::Preview {
+            self.status = "Focus an open file diff to view its full source".into();
+            return;
+        }
+        let item = &self.capture.items[self.selected];
+        let preview = self.preview.as_ref().expect("file diff has a preview");
+        let (old, new) = preview
+            .locations
+            .get(self.cursor.0)
+            .copied()
+            .unwrap_or_default();
+        if old.is_none()
+            && new.is_none()
+            && preview.lines.get(self.cursor.0).is_some_and(|line| {
+                let text: String = line
+                    .spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect();
+                (text.starts_with('+') && !text.starts_with("+++"))
+                    || (text.starts_with('-') && !text.starts_with("---"))
+                    || text.starts_with(' ')
+            })
+        {
+            self.status = "Full source position unavailable for this diff line".into();
+            return;
+        }
+        let side = match (old, new) {
+            (Some(_), None) => ComparedSide::Old,
+            (None, Some(_)) => ComparedSide::New,
+            _ if item.new_mode == "000000" => ComparedSide::Old,
+            _ if item.old_mode == "000000" => ComparedSide::New,
+            _ => self.side,
+        };
+        let line = if side == ComparedSide::Old { old } else { new };
+        let path = if side == ComparedSide::Old {
+            item.old_path.clone()
+        } else {
+            item.new_path.clone()
+        };
+        // Changed files may be excluded from the navigation catalog by file
+        // type or its analysis budget. Their proven captured bytes are still
+        // available for viewing, and can be registered lazily for navigation.
+        if let Some((old_bytes, new_bytes)) = &item.captured_sources {
+            for (file_side, file_path, mode, bytes) in [
+                (ComparedSide::Old, &item.old_path, &item.old_mode, old_bytes),
+                (ComparedSide::New, &item.new_path, &item.new_mode, new_bytes),
+            ] {
+                if matches!(mode.as_str(), "100644" | "100755")
+                    && !bytes.contains(&0)
+                    && self.capture.catalog.find(file_side, file_path).is_none()
+                {
+                    self.capture
+                        .catalog
+                        .insert(file_side, file_path.clone(), bytes.clone());
+                }
+            }
+        } else {
+            self.status = "Full source unavailable: compared content was not proven".into();
+            return;
+        }
+        let Some(id) = self.capture.catalog.find(side, &path) else {
+            self.status = format!(
+                "Full {} source unavailable for this comparison",
+                side.label()
+            );
+            return;
+        };
+        let expected = item
+            .captured_sources
+            .as_ref()
+            .map(
+                |(old, new)| {
+                    if side == ComparedSide::Old { old } else { new }
+                },
+            )
+            .expect("captured sources checked above");
+        if self.capture.catalog.sources[id].bytes.as_ref() != expected.as_slice() {
+            self.status = "Full source unavailable: captured content does not match".into();
+            return;
+        }
+        let column = preview
+            .cells
+            .get(self.cursor.0)
+            .and_then(|cells| cells.get(self.cursor.1))
+            .copied()
+            .flatten()
+            .unwrap_or(0);
+        let source_preview = Preview::source(&self.capture.catalog.sources[id], &self.theme);
+        let row = line.unwrap_or(1).saturating_sub(1);
+        if row >= source_preview.lines.len() && line.is_some() {
+            self.status = "Full source position is outside the retained display".into();
+            return;
+        }
+        let col = source_preview
+            .cells
+            .get(row)
+            .and_then(|cells| cells.iter().position(|cell| *cell == Some(column)))
+            .unwrap_or(0);
+        self.save_view();
+        self.preview = Some(source_preview);
+        self.source = Some(id);
+        self.side = side;
+        self.file_diff = false;
+        self.full_file = true;
+        self.cursor = (row, col);
+        self.top = row;
+        self.top_segment = 0;
+        self.left = col;
+        self.center_preview_on_layout = Some(self.cursor);
+        self.status = format!(
+            "Full file; {} or {} returns to diff",
+            self.bindings.label(Action::OpenFullFile),
+            self.bindings.label(Action::GoBack)
+        );
+        self.keep_cursor_visible();
     }
 
     fn search_buffer(&mut self, key: KeyCode, count: usize) {
@@ -1761,6 +1891,7 @@ impl App {
             documentation: self.documentation,
             definition_preview: self.definition_preview,
             file_diff: self.file_diff,
+            full_file: self.full_file,
             center_preview_on_layout: self.center_preview_on_layout,
             focus: self.focus,
             status: self.status.clone(),
@@ -1778,6 +1909,7 @@ impl App {
         self.definition_preview = false;
         self.center_preview_on_layout = None;
         self.source = None;
+        self.full_file = false;
         self.history.clear();
     }
     fn back(&mut self) {
@@ -1796,6 +1928,7 @@ impl App {
             self.documentation = view.documentation;
             self.definition_preview = view.definition_preview;
             self.file_diff = view.file_diff;
+            self.full_file = view.full_file;
             self.center_preview_on_layout = view.center_preview_on_layout;
             self.focus = view.focus;
             self.status = view.status;
@@ -1809,6 +1942,13 @@ impl App {
         let origin_side = self.side;
         if self.capture.unavailable.is_some() {
             self.status = "Navigation unavailable: comparison provenance is opaque".into();
+            return;
+        }
+        if operation != Operation::Search
+            && self.navigation.is_none()
+            && self.source.is_some_and(|id| id >= self.indexed_sources)
+        {
+            self.status = "Navigation unavailable: this source was not indexed".into();
             return;
         }
         if let Some(candidate) = self
@@ -2134,6 +2274,7 @@ impl App {
             self.save_view();
         }
         self.definition_preview = is_definition_preview || self.definition_preview;
+        self.full_file = false;
         self.navigation = None;
         self.popup_views.clear();
         self.preview = Some(preview);
@@ -2181,7 +2322,21 @@ impl App {
             return;
         }
         if let Some(id) = self.source {
-            let path = self.capture.catalog.sources[id].path.clone();
+            let current = &self.capture.catalog.sources[id];
+            let path = if self.full_file {
+                let item = &self.capture.items[self.selected];
+                if current.path == item.old_path || current.path == item.new_path {
+                    if side == ComparedSide::Old {
+                        item.old_path.clone()
+                    } else {
+                        item.new_path.clone()
+                    }
+                } else {
+                    current.path.clone()
+                }
+            } else {
+                current.path.clone()
+            };
             if let Some(other) = self.capture.catalog.find(side, &path) {
                 // The selection belongs to the side's file being replaced.
                 self.selection = None;
