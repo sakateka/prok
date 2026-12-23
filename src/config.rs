@@ -44,6 +44,7 @@ pub struct Features {
 pub struct Appearance {
     pub colorscheme: Option<String>,
     pub cursorline: bool,
+    pub virtualtext: bool,
     pub wrap: bool,
     /// Nerd Font file icons in the gd/gr results popup.
     pub icons: bool,
@@ -53,6 +54,7 @@ impl Default for Appearance {
         Self {
             colorscheme: None,
             cursorline: true,
+            virtualtext: true,
             wrap: false,
             icons: false,
         }

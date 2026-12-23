@@ -160,6 +160,8 @@ fn candidates(text: &str) -> (&str, &str, Vec<&'static str>) {
                         "nocursorline",
                         "icons",
                         "noicons",
+                        "virtualtext",
+                        "novirtualtext",
                     ])
                     .collect(),
             ),
@@ -216,6 +218,12 @@ pub fn entries() -> Vec<Entry> {
                 entries.push(Entry {
                     text: text.into(),
                     summary: "save file icons in definition/reference results",
+                });
+            }
+            for text in ["set virtualtext", "set novirtualtext"] {
+                entries.push(Entry {
+                    text: text.into(),
+                    summary: "show or hide comments and notes at the diff cursor",
                 });
             }
             continue;
@@ -336,6 +344,13 @@ pub fn execute(app: &mut App, text: &str) {
             let enabled = argument == "icons";
             if save(app, "icons", toml_edit::value(enabled)) {
                 app.icons = enabled;
+                app.status = argument.into();
+            }
+        }
+        "set" if matches!(argument, "virtualtext" | "novirtualtext") => {
+            let enabled = argument == "virtualtext";
+            if save(app, "virtualtext", toml_edit::value(enabled)) {
+                app.virtualtext = enabled;
                 app.status = argument.into();
             }
         }

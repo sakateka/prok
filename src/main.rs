@@ -56,6 +56,7 @@ fn help(keymap: Option<keybindings::Keymap>, config: Option<&std::path::Path>) -
     for setting in commands::SETTINGS {
         text.push_str(&format!("  {} - {}\n", setting.key, setting.summary));
     }
+    text.push_str("  :set virtualtext / :set novirtualtext - show or hide comments and notes at the diff cursor\n");
     text.push_str(
         "Command palette (command_palette): type to filter, Up/Down select, Enter runs, Escape cancels.\n",
     );
@@ -183,6 +184,7 @@ fn run() -> Result<i32> {
         keybindings::Keymap::Emacs => "emacs",
     };
     app.cursorline = loaded.appearance.cursorline;
+    app.virtualtext = loaded.appearance.virtualtext;
     app.icons = loaded.appearance.icons;
     app.set_line_wrap(loaded.appearance.wrap);
     app.config_path = config.or_else(config::Config::default_path);

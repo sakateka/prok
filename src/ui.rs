@@ -508,19 +508,18 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             && content.width >= 2
         {
             for offset in 0..app.viewport.0 {
-                if let Some(Some(outdated)) =
-                    rows.get(offset).and_then(|(row, _)| markers.get(*row))
-                {
+                if let Some(Some(index)) = rows.get(offset).and_then(|(row, _)| markers.get(*row)) {
+                    let outdated = app.comments.comments[*index].outdated;
                     frame.buffer_mut().set_string(
                         content.x + content.width - 2,
                         content.y + offset as u16,
                         "💬",
                         if cursor_marker(offset) {
-                            comment_style(*outdated, &app.theme)
+                            comment_style(outdated, &app.theme)
                                 .remove_modifier(Modifier::DIM)
                                 .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
                         } else {
-                            comment_style(*outdated, &app.theme)
+                            comment_style(outdated, &app.theme)
                         },
                     );
                 }
@@ -604,10 +603,29 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     app.cursor.1.saturating_sub(app.left),
                 )
             };
-            frame.set_cursor_position((
-                app.preview_area.x + column as u16,
-                app.preview_area.y + row as u16,
-            ));
+            let cursor = Position::new(text_area.x + column as u16, text_area.y + row as u16);
+            frame.set_cursor_position(cursor);
+            if app.virtualtext
+                && app.editor.is_none()
+                && app.notes_popup.is_none()
+                && app.palette.is_none()
+                && app.command.is_none()
+                && app.search_prompt.is_none()
+                && app.selection.is_none()
+            {
+                let row = app.cursor.0;
+                let comment = markers
+                    .as_ref()
+                    .and_then(|rows| rows[row])
+                    .map(|index| &app.comments.comments[index]);
+                let note_line = match notes.as_ref().and_then(|rows| rows.get(row)) {
+                    Some(true) => preview.locations[row].1,
+                    _ => None,
+                };
+                if comment.is_some() || note_line.is_some() {
+                    draw_virtual_text(frame, app, cursor, comment, note_line);
+                }
+            }
         }
     }
     let prompt = app.navigation.as_ref().filter(|n| n.editing).map(|n| {
@@ -1251,6 +1269,96 @@ fn draw_palette(
     }
 }
 
+/// Wrap lazily so a floating preview only visits the text that fits on screen.
+fn wrapped_lines(text: &str, width: usize) -> impl Iterator<Item = Line<'_>> {
+    text.split('\n').flat_map(move |line| {
+        let mut rest = Some(line);
+        std::iter::from_fn(move || {
+            let mut line = rest.take()?;
+            let mut cells = 0;
+            for (byte, grapheme) in line.grapheme_indices(true) {
+                let size = grapheme.width();
+                if cells > 0 && cells + size > width {
+                    rest = Some(&line[byte..]);
+                    line = &line[..byte];
+                    break;
+                }
+                cells += size;
+            }
+            Some(if line.contains(char::is_control) {
+                Line::raw(line.replace(char::is_control, " "))
+            } else {
+                Line::raw(line)
+            })
+        })
+    })
+}
+
+/// Paint over the diff only, leaving the cursor row, gutter and viewport intact.
+fn draw_virtual_text(
+    frame: &mut Frame,
+    app: &App,
+    cursor: Position,
+    comment: Option<&crate::comments::Comment>,
+    note_line: Option<usize>,
+) {
+    let area = app.preview_area;
+    let above = cursor.y - area.y;
+    let below = area.bottom() - cursor.y - 1;
+    let room = above.max(below);
+    if room < 3 || area.width < 4 {
+        return;
+    }
+    let comments = comment.into_iter().map(|comment| {
+        let label = if comment.outdated {
+            " Comment [outdated] "
+        } else {
+            " Comment "
+        };
+        (label, comment.text.as_str())
+    });
+    let notes = note_line.into_iter().flat_map(|line| {
+        app.notes
+            .for_item(&app.capture.items[app.selected])
+            .filter(move |note| note.line == line)
+            .map(|note| (" Note ", note.text.as_str()))
+    });
+    let columns = (area.width - 2).min(72) as usize;
+    let accent = Style::default().fg(app.theme.comment);
+    let mut entries = comments.chain(notes);
+    let Some((title, first)) = entries.next() else {
+        return;
+    };
+    let mut body = wrapped_lines(first, columns).chain(entries.flat_map(|(label, text)| {
+        std::iter::once(Line::styled(label.trim(), accent)).chain(wrapped_lines(text, columns))
+    }));
+    let lines: Vec<_> = body.by_ref().take((room - 2) as usize).collect();
+    let width = lines
+        .iter()
+        .map(Line::width)
+        .max()
+        .unwrap_or(0)
+        .max(title.width())
+        .min(columns) as u16
+        + 2;
+    let height = lines.len() as u16 + 2;
+    let y = if height <= above {
+        cursor.y - height
+    } else {
+        cursor.y + 1
+    };
+    let popup = Rect::new(cursor.x.min(area.right() - width), y, width, height);
+    let mut block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(accent)
+        .title(title);
+    if body.next().is_some() {
+        block = block.title_bottom(" … ");
+    }
+    frame.render_widget(Clear, popup);
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
 fn draw_notes(frame: &mut Frame, popup: &mut crate::app::NotesPopup, theme: &crate::theme::Theme) {
     let screen = frame.area();
     let width = screen.width.saturating_sub(4).min(90);
@@ -1270,21 +1378,7 @@ fn draw_notes(frame: &mut Frame, popup: &mut crate::app::NotesPopup, theme: &cra
         .title(" Notes ")
         .title_bottom(" ↑/↓ scroll · esc close ");
     let inner = block.inner(area);
-    let mut lines = Vec::new();
-    for line in popup.text.split('\n') {
-        let mut wrapped = String::new();
-        let mut used = 0;
-        for grapheme in line.graphemes(true) {
-            let size = grapheme.width();
-            if used > 0 && used + size > inner.width as usize {
-                lines.push(Line::raw(std::mem::take(&mut wrapped)));
-                used = 0;
-            }
-            wrapped.push_str(grapheme);
-            used += size;
-        }
-        lines.push(Line::raw(wrapped));
-    }
+    let lines: Vec<_> = wrapped_lines(&popup.text, inner.width as usize).collect();
     popup.max_scroll = lines
         .len()
         .saturating_sub(inner.height as usize)

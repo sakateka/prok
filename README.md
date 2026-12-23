@@ -63,6 +63,7 @@ Vim keymap (default):
 | `y` | Copy the selected code to the clipboard |
 | `c` / `dc` | Add or edit / delete a comment on the line or the selection |
 | `Alt-N` | Show notes for the selected file or current diff line |
+| `:set virtualtext` / `:set novirtualtext` | Show / hide automatic comment and note previews |
 | `gd` / `gr` | Definition / references under the cursor |
 | `K` / `P` | Show the documentation / preview the definition |
 | `Ctrl-O` | Go back |
@@ -131,6 +132,12 @@ and deletions for the selected file.
 prok never writes to the repository, the index, refs or Git configuration.
 
 ## Comments
+
+By default, moving the diff cursor onto a marked line shows its comment and
+notes in a floating window above or below the line. It never takes focus or
+moves the diff. Move away to dismiss it. `:set novirtualtext` disables these
+previews without hiding the markers; `:set virtualtext` restores them. The
+setting is saved in configuration.
 
 Press `c` in a diff to comment on a line, a `v` or `V` selection or the whole
 file (on its header). The comment editor wraps long lines to fit its window without
@@ -202,6 +209,7 @@ readline = true      # Ctrl-A/E/N/P and Alt-B/F in diffs
 [appearance]
 colorscheme = "gruvbox-baby"
 cursorline = true     # underline the current file and diff row
+virtualtext = true    # float comments and notes at the diff cursor
 wrap = false          # wrap preview lines
 icons = false         # Nerd Font file icons in definition/reference results
 

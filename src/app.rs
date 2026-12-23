@@ -143,6 +143,7 @@ pub struct App {
     pub top: usize,
     pub wrap: bool,
     pub cursorline: bool,
+    pub virtualtext: bool,
     pub config_path: Option<std::path::PathBuf>,
     pub top_segment: usize,
     pub left: usize,
@@ -338,6 +339,7 @@ impl App {
             top: 0,
             wrap: false,
             cursorline: true,
+            virtualtext: true,
             config_path: None,
             top_segment: 0,
             left: 0,
@@ -2334,12 +2336,15 @@ impl App {
         Some((patch_row, kind))
     }
 
-    /// Per displayed row: `Some(outdated)` where a comment is anchored.
+    /// Comment index per displayed row, shared by the gutter and floating text.
     /// `None` when the diff has no comments, so no icon column is reserved.
-    pub fn comment_markers(&self) -> Option<Vec<Option<bool>>> {
+    pub fn comment_markers(&self) -> Option<Vec<Option<usize>>> {
         let index = self.diff_item().ok()?;
         let item = &self.capture.items[index];
-        self.comments.for_item(item).next()?;
+        let comments: Vec<_> = self.comments.for_item(item).collect();
+        if comments.is_empty() {
+            return None;
+        }
         let patch = std::str::from_utf8(&item.patch).ok()?;
         let kinds = crate::comments::rows(patch);
         let preview = self.preview.as_ref()?;
@@ -2349,10 +2354,10 @@ impl App {
                 .into_iter()
                 .map(|row| {
                     let kind = kinds.get(row?)?.kind;
-                    self.comments
-                        .for_item(item)
+                    comments
+                        .iter()
                         .find(|(_, comment)| comment.owns(kind))
-                        .map(|(_, comment)| comment.outdated)
+                        .map(|&(index, _)| index)
                 })
                 .collect(),
         )

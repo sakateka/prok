@@ -7771,6 +7771,8 @@ fn palette_entries_follow_the_registry_order() {
         "set nocursorline".into(),
         "set icons".into(),
         "set noicons".into(),
+        "set virtualtext".into(),
+        "set novirtualtext".into(),
         "help".into(),
     ]);
     assert_eq!(
@@ -7791,6 +7793,8 @@ fn palette_entries_follow_the_registry_order() {
             "save cursor line visibility"
         } else if entry.text == "set icons" || entry.text == "set noicons" {
             "save file icons in definition/reference results"
+        } else if entry.text == "set virtualtext" || entry.text == "set novirtualtext" {
+            "show or hide comments and notes at the diff cursor"
         } else if entry.text.starts_with("set ") {
             commands::SETTINGS[0].summary
         } else {
@@ -8537,6 +8541,52 @@ mod review_comments {
         ctrl(&mut restarted, 's');
         assert!(file(directory.path(), "review-HEAD.comments").contains("second line!\n"));
         assert!(!directory.path().join("review-HEAD-2.comments").exists());
+    }
+
+    #[test]
+    fn virtualtext_follows_the_cursor_without_moving_the_diff() {
+        let directory = fixture();
+        change(directory.path());
+        let state = tempfile::tempdir().unwrap();
+        let path = state.path().join("config.toml");
+        let mut app = application(directory.path(), state.path());
+        app.config_path = Some(path.clone());
+        comment_at(&mut app, 7, "Check the value\nbefore merging");
+        let first = screen(&mut app, 100, 24);
+        let y = app.preview_area.y + (app.cursor.0 - app.top) as u16;
+        assert!(row_text(&first, y - 2).contains("before merging"));
+        assert!(row_text(&first, y).contains("let answer = 100;"));
+        let view = (app.preview_area, app.top, app.left, app.cursor);
+
+        run_command(&mut app, "set novirtualtext");
+        let hidden = screen(&mut app, 100, 24);
+        assert!(!screen_text(&hidden).contains("Check the value"));
+        assert_eq!(row_text(&first, y), row_text(&hidden, y));
+        assert_eq!(view, (app.preview_area, app.top, app.left, app.cursor));
+        assert!(
+            !config::Config::load(Some(&path))
+                .unwrap()
+                .appearance
+                .virtualtext
+        );
+
+        run_command(&mut app, "set nocursorline");
+        run_command(&mut app, "set virtualtext");
+        assert!(screen_text(&screen(&mut app, 100, 24)).contains("Check the value"));
+        app.key(KeyCode::Char('k'));
+        assert!(!screen_text(&screen(&mut app, 100, 24)).contains("Check the value"));
+        app.key(KeyCode::Char('j'));
+        app.key(KeyCode::Tab);
+        assert!(!screen_text(&screen(&mut app, 100, 24)).contains("Check the value"));
+        app.key(KeyCode::Tab);
+        app.key(KeyCode::Char('g'));
+        app.key(KeyCode::Char('g'));
+        app.key(KeyCode::Char('c'));
+        type_text(&mut app, "File summary");
+        ctrl(&mut app, 's');
+        let top = screen(&mut app, 100, 24);
+        assert!(row_text(&top, 1).contains("diff --git"));
+        assert!(row_text(&top, 3).contains("File summary"));
     }
 
     #[test]
@@ -9323,6 +9373,9 @@ fn notes_show_in_files_and_new_diff_lines_and_open_by_location() {
     }
     let focused = screen(&mut app, 100, 24);
     assert!(focused[(97, 8)].modifier.contains(Modifier::UNDERLINED));
+    let text = screen_text(&focused);
+    assert!(text.contains("First note") && text.contains("continued"));
+    assert!(text.contains("Second note") && !text.contains("Third note"));
     assert!(!focused[(32, 8)].modifier.contains(Modifier::REVERSED));
     assert!(!focused[(97, 9)].modifier.contains(Modifier::UNDERLINED));
     app.key_event(alt('n'));
@@ -9331,9 +9384,7 @@ fn notes_show_in_files_and_new_diff_lines_and_open_by_location() {
     assert!(!popup.contains("Third note"));
     app.key(KeyCode::Esc);
     app.key(KeyCode::Char('c'));
-    for c in "Comment".chars() {
-        app.key(KeyCode::Char(c));
-    }
+    type_text(&mut app, "Check this change");
     app.key(KeyCode::Enter);
     let both = screen(&mut app, 100, 24);
     assert_eq!(both[(25, 1)].symbol(), "📝");
@@ -9343,6 +9394,12 @@ fn notes_show_in_files_and_new_diff_lines_and_open_by_location() {
     assert!(both[(95, 8)].modifier.contains(Modifier::UNDERLINED));
     assert!(both[(97, 8)].modifier.contains(Modifier::UNDERLINED));
     assert_eq!(both[(97, 9)].symbol(), "📝");
+    let text = screen_text(&both);
+    assert!(text.contains("Check this change") && text.contains("Second note"));
+    app.key(KeyCode::Char('j'));
+    let next = screen_text(&screen(&mut app, 100, 24));
+    assert!(next.contains("Third note") && !next.contains("Second note"));
+    assert!(!next.contains("Check this change"));
     app.key(KeyCode::Esc);
     let both = screen(&mut app, 100, 24);
     let note_x = icon_x(&both, 1, "📝").unwrap();
