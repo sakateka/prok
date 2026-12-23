@@ -16,7 +16,8 @@ that did.
 - Line and range comments saved to a Markdown file you can hand to a person or
   an AI agent.
 - Vim or Emacs keybindings, all remappable.
-- A single binary. The only thing it needs at runtime is `git`.
+- Optional questions and reviews via an external agent CLI.
+- A single binary. Local review needs only `git` at runtime.
 
 ## Install
 
@@ -64,6 +65,7 @@ Vim keymap (default):
 | `y` | Copy the selected code to the clipboard |
 | `c` / `dc` | Add or edit / delete a comment on the line or the selection |
 | `Alt-N` | Show notes for the selected file or current diff line |
+| `ga` / `r` | Ask the agent about a line or selection / follow up on an AI note |
 | `:set virtualtext` / `:set novirtualtext` | Show / hide automatic comment and note previews |
 | `gd` / `gr` | Definition / references under the cursor |
 | `K` / `P` | Show the documentation / preview the definition |
@@ -181,6 +183,64 @@ with arrows, Page Up/Down or the mouse wheel; `Esc` closes the window.
 Note and comment markers on the diff line under the cursor are highlighted.
 Run `prok --help notes` for the notes format and controls.
 
+## Ask an agent
+
+Agent requests are **off by default**. With `omp` installed and signed in,
+add this to your `review/config.toml` (see Configuration below):
+
+```toml
+[agent]
+enabled = true
+timeout = 120  # seconds
+```
+
+In a diff, put the cursor on a line or select text with `v` / `V`. Press
+`ga`, type a question and press Enter, or use `:ask Why copy this buffer?`.
+The request includes the path, target rows, selected text, enclosing diff
+hunks (the whole patch for a file header), and that file's comments and
+`review.notes`. `r` on an AI note opens a follow-up. Questions on the same
+line include the previous exchange or review finding.
+
+- `:review` reviews the selected file from the list or diff. `:review all`
+  sends all captured file patches and their annotations.
+- `:agent` shows the CLI, model selection and timeout. `CLI default` means
+  prok does not pass a model name: by default `omp` chooses the model from
+  its own settings. The footer identifies the running CLI while you navigate.
+  `:agent status` shows the running command in a scrollable window; `Esc`
+  closes it without interrupting the request. The stdin prompt is not shown.
+  Common credential flags such as `--api-key` are masked, but custom scripts
+  and other arguments are visible. Keep secrets out of the command line.
+  Use `:agent cancel` to stop the request. Quitting also stops it.
+- `AI` marks results on the original file and line even if you moved away.
+  `Esc` hides the floating answer. `Alt-N` shows the full text, also with
+  `:set novirtualtext`. From the file list it shows all notes for that file.
+- `c` opens an editable draft with the answer or finding. An existing comment
+  takes precedence. Enter saves, Esc cancels. AI notes themselves stay in
+  memory and never modify `review.notes`. A successful review replaces only
+  the findings for its scope, not your questions or comments.
+
+Only explicit requests start the agent. **Use a trusted CLI and configuration**:
+the CLI can send code to its provider and runs with your permissions. The default
+uses `omp -p --no-tools --no-session --no-context-files --no-rules --no-skills
+--no-extensions --no-title`. For context from a saved omp session, replace
+`--no-session` with `--fork` and its session ID in the command array. This
+uses a separate branch, not the live chat.
+
+To use another CLI, set `command` under `[agent]`, for example:
+
+```toml
+command = ["codex", "exec", "--sandbox", "read-only", "--ephemeral", "-"]
+```
+
+The executable and arguments run directly, without a shell, in the launch
+directory. Choose a read-only mode: prok does not sandbox custom commands.
+The CLI reads a UTF-8 prompt from stdin (up to 512 KiB) and writes plain text
+to stdout (up to 1 MiB per output stream). For reviews, return `NO_FINDINGS`
+or `review.notes` entries using `#path:line:column` for new/context lines and
+`#path:old:line:column` for deletions. Use the supplied file path on both
+sides and one-based source coordinates. Invalid or out-of-scope findings
+reject the response without replacing previous results.
+
 ## Code navigation
 
 Definitions, references, documentation (`K`) and definition previews (`P`)
@@ -250,7 +310,7 @@ current session.
 prok appends timings of startup and code navigation to
 `$XDG_STATE_HOME/review/telemetry.jsonl`, to help with performance work.
 It contains only durations and counts, never paths, names or arguments.
-Nothing leaves your machine, because prok has no network code. The file is
+Telemetry stays local and is not included in agent prompts. The file is
 rotated at 5 MiB. Turn it off with `[telemetry] enabled = false`.
 
 ## Development

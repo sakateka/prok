@@ -1,3 +1,5 @@
+pub mod agent;
+
 use crate::keybindings::{Action, Bindings, Keymap, Resolution};
 use crate::{
     commands::{CommandLine, Palette},
@@ -55,6 +57,7 @@ pub struct SearchPrompt {
 const SEARCH_QUERY_LIMIT: usize = 256;
 
 pub struct NotesPopup {
+    pub title: &'static str,
     pub text: String,
     pub scroll: u16,
     pub max_scroll: u16,
@@ -192,6 +195,7 @@ pub struct App {
     pub help_query: String,
     pub comments: crate::comments::Store,
     pub notes: crate::notes::Notes,
+    pub agent: agent::Agent,
     pub notes_popup: Option<NotesPopup>,
     pub search_prompt: Option<SearchPrompt>,
     /// The active visual selection.
@@ -320,6 +324,7 @@ impl App {
             help_query: String::new(),
             comments,
             notes,
+            agent: agent::Agent::default(),
             notes_popup: None,
             search_prompt: None,
             selection: None,
@@ -657,8 +662,15 @@ impl App {
             }
             return;
         }
-        if self.editor.is_some() || self.palette.is_some() || self.search_prompt.is_some() {
+        if self.editor.is_some()
+            || self.palette.is_some()
+            || self.search_prompt.is_some()
+            || self.command.is_some()
+        {
             return;
+        }
+        if mouse.kind != MouseEventKind::Moved {
+            self.agent.dismissed = false;
         }
         let point = ratatui::layout::Position::new(mouse.column, mouse.row);
         if self.popup_navigation() {
@@ -902,6 +914,10 @@ impl App {
             self.status = "Selection cancelled".into();
             return false;
         }
+        if key.code == KeyCode::Esc && self.dismiss_agent() {
+            return false;
+        }
+        self.agent.dismissed = false;
         if self.bindings.keymap == Keymap::Vim
             && !self.bindings.pending()
             && key.modifiers.is_empty()
@@ -1075,6 +1091,14 @@ impl App {
             SelectLines => self.select_range(true, buffer),
             CopySelection => self.copy_selection(),
             Comment => self.comment(),
+            AskAgent => self.ask_agent(""),
+            ReplyAgent => {
+                if self.agent_at_cursor().is_some() {
+                    self.ask_agent("");
+                } else {
+                    self.status = "No agent note on this line".into();
+                }
+            }
             ShowNotes => self.show_notes(),
             DeleteComment => self.delete_comment(),
             CursorDown | CursorUp => {
@@ -1847,7 +1871,7 @@ impl App {
 
     /// A captured file diff is showing: not a source, candidate,
     /// documentation, definition or analysis view.
-    fn file_diff_open(&self) -> bool {
+    pub fn file_diff_open(&self) -> bool {
         self.file_diff
             && self.preview.is_some()
             && self.source.is_none()
@@ -2607,26 +2631,24 @@ impl App {
         } else {
             None
         };
-        if self.focus == Focus::Preview && line.is_none() {
-            self.status = "No notes on this line".into();
-            return;
-        }
-        let notes: Vec<_> = self
-            .notes
-            .for_item(item)
-            .filter(|note| line.is_none_or(|line| line == note.line))
-            .map(|note| {
-                format!(
-                    "{}:{}:{}\n{}",
-                    crate::git::visible_bytes(note.path.as_bytes()),
-                    note.line,
-                    note.column,
-                    crate::git::visible_bytes(note.text.as_bytes())
-                )
-            })
-            .collect();
+        let mut notes = Vec::new();
+        self.append_agent_notes(&mut notes);
+        notes.extend(
+            self.notes
+                .for_item(item)
+                .filter(|note| self.focus == Focus::Files || line == Some(note.line))
+                .map(|note| {
+                    format!(
+                        "{}:{}:{}\n{}",
+                        crate::git::visible_bytes(note.path.as_bytes()),
+                        note.line,
+                        note.column,
+                        crate::git::visible_bytes(note.text.as_bytes())
+                    )
+                }),
+        );
         if notes.is_empty() {
-            self.status = if line.is_some() {
+            self.status = if self.focus == Focus::Preview {
                 "No notes on this line"
             } else {
                 "No notes for this file"
@@ -2634,8 +2656,13 @@ impl App {
             .into();
             return;
         }
+        self.show_text_popup(" Notes ", notes.join("\n\n"));
+    }
+
+    fn show_text_popup(&mut self, title: &'static str, text: String) {
         self.notes_popup = Some(NotesPopup {
-            text: notes.join("\n\n"),
+            title,
+            text,
             scroll: 0,
             max_scroll: 0,
         });
@@ -2885,16 +2912,6 @@ impl App {
             }
         };
         let (first, last) = selection.unwrap_or((self.cursor.0, self.cursor.0));
-        let Some(patch_rows) = (first..=last)
-            .map(|row| {
-                self.row_kind(item_index, row)
-                    .map(|(patch_row, _)| patch_row)
-            })
-            .collect::<Option<Vec<_>>>()
-        else {
-            self.status = "No captured patch line here to comment on".into();
-            return;
-        };
         let item = &self.capture.items[item_index];
         if first == last
             && let Some((_, kind)) = self.row_kind(item_index, first)
@@ -2905,20 +2922,44 @@ impl App {
             self.bindings.clear();
             return;
         }
-        let draft = match crate::comments::build(item, &patch_rows) {
+        let suggestion = if selection.is_none() {
+            self.agent_comment()
+        } else {
+            None
+        };
+        let selected_rows;
+        let patch_rows = match suggestion {
+            Some((rows, _)) if !rows.is_empty() => rows,
+            _ => {
+                let mapped = self.preview.as_ref().unwrap().patch_rows();
+                let Some(rows) = (first..=last)
+                    .map(|row| mapped.get(row).copied().flatten())
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    self.status = "No captured patch line here to comment on".into();
+                    return;
+                };
+                selected_rows = rows;
+                &selected_rows
+            }
+        };
+        let mut draft = match crate::comments::build(item, patch_rows) {
             Ok(draft) => draft,
             Err(message) => {
                 self.status = message;
                 return;
             }
         };
+        if let Some((_, text)) = suggestion {
+            draft.text = text.to_owned();
+        }
         let overlap = self
             .comments
             .comments
             .iter()
             .position(|comment| comment.overlaps(&draft));
         match overlap {
-            Some(existing) if first == last => {
+            Some(existing) if patch_rows.len() == 1 => {
                 let draft = self.comments.comments[existing].clone();
                 self.editor = Some(crate::comments::Editor::new(draft, Some(existing)));
             }

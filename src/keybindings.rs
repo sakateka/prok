@@ -53,6 +53,7 @@ actions! {
     CommandLine => "command_line", CommandPalette => "command_palette",
     Comment => "comment", SelectRange => "select_range", SelectLines => "select_lines", CopySelection => "copy_selection",
     DeleteComment => "delete_comment", ShowNotes => "show_notes",
+    AskAgent => "ask_agent", ReplyAgent => "reply_agent",
     NextFileDiff => "next_file_diff", PreviousFileDiff => "previous_file_diff",
 }
 #[derive(Clone)]
@@ -117,6 +118,8 @@ impl Bindings {
             (SearchNext, &["n"]),
             (SearchPrevious, &["N"]),
             (ShowNotes, &["alt-n"]),
+            (AskAgent, &["ga"]),
+            (ReplyAgent, &["r"]),
             (Comment, &["c"]),
             (DeleteComment, &["dc"]),
             (NextFileDiff, &["ctrl-j"]),

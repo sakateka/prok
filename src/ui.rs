@@ -73,14 +73,14 @@ fn file_row(
     width: usize,
     show_stats: bool,
     comment: Option<bool>,
-    note: bool,
+    note: Option<&'static str>,
     theme: &crate::theme::Theme,
 ) -> Line<'static> {
     use crate::git::Statistics;
     let (reviewed, selected) = state;
     let name = item.name();
     let show_comment = comment.is_some() && width >= 4;
-    let show_note = note && width >= 4 + usize::from(show_comment) * 2;
+    let show_note = note.is_some() && width >= 4 + usize::from(show_comment) * 2;
     let icon_cells = 2 * (usize::from(show_comment) + usize::from(show_note));
     let icon_width = icon_cells + usize::from(icon_cells > 0 && width > icon_cells + 2);
     let available = width.saturating_sub(2 + icon_width);
@@ -178,8 +178,8 @@ fn file_row(
         if icon_width > icon_cells {
             spans.push(Span::raw(" "));
         }
-        if show_note {
-            spans.push(Span::styled("📝", Style::default().fg(theme.comment)));
+        if let Some(marker) = note.filter(|_| show_note) {
+            spans.push(Span::styled(marker, Style::default().fg(theme.comment)));
         }
         if show_comment {
             spans.push(Span::styled("💬", comment_style(comment.unwrap(), theme)));
@@ -320,14 +320,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     .for_item(item)
                     .map(|(_, comment)| comment.outdated)
                     .reduce(|a, b| a && b);
-                let note = app.notes.for_item(item).next().is_some();
+                let note = if app.agent.has_notes(index) {
+                    Some("AI")
+                } else {
+                    app.notes.for_item(item).next().map(|_| "📝")
+                };
                 ListItem::new(file_row(
                     item,
                     (*reviewed, index == app.selected),
                     panels[0]
                         .width
-                        .saturating_sub(if comment.is_some() || note { 2 } else { 4 })
-                        as usize,
+                        .saturating_sub(if comment.is_some() || note.is_some() {
+                            2
+                        } else {
+                            4
+                        }) as usize,
                     show_stats,
                     comment,
                     note,
@@ -378,6 +385,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             }
         }
     }
+    let mut agent_here = false;
     if app.preview.is_some() {
         let area = if original { panels[0] } else { panels[1] };
         let inner = Block::default().borders(Borders::ALL).inner(area);
@@ -391,12 +399,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         );
         let markers = app.comment_markers();
         let notes = app.note_markers();
-        let marker_width = 2 * (u16::from(markers.is_some()) + u16::from(notes.is_some()));
+        // Reserve the AI gutter before the first reply so a late answer cannot reflow code.
+        let agent_gutter = app.agent.config.enabled && app.file_diff_open();
+        let marker_width = 2
+            * (u16::from(markers.is_some()) + u16::from(notes.is_some()) + u16::from(agent_gutter));
         let mut text_area = content;
         text_area.width = text_area.width.saturating_sub(marker_width);
         app.preview_area = text_area;
         app.layout_preview(text_area.height as usize, text_area.width as usize);
         let preview = app.preview.as_ref().expect("preview exists");
+        let agent_rows = app.agent_patch_rows();
+        let agent_note = |row: usize| {
+            let patch_row = (*agent_rows.as_ref()?.get(row)?)?;
+            app.agent.note(app.selected, patch_row)
+        };
         let visual_top = if app.wrap { app.visual_top() } else { app.top };
         let rows: Vec<_> = (0..app.viewport.0)
             .filter_map(|offset| {
@@ -557,6 +573,21 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 }
             }
         }
+        if agent_rows.is_some() && content.width >= marker_width {
+            for (offset, &(row, _)) in rows.iter().enumerate() {
+                if agent_note(row).is_some() {
+                    let style = Style::default()
+                        .fg(app.theme.border_focused)
+                        .add_modifier(Modifier::BOLD);
+                    frame.buffer_mut().set_string(
+                        content.right() - marker_width,
+                        content.y + offset as u16,
+                        "AI",
+                        style,
+                    );
+                }
+            }
+        }
         if let Some(offset) = (0..rows.len()).find(|&offset| cursor_marker(offset)) {
             frame.buffer_mut().set_style(
                 Rect::new(content.x, content.y + offset as u16, content.width, 1),
@@ -607,7 +638,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             };
             let cursor = Position::new(text_area.x + column as u16, text_area.y + row as u16);
             frame.set_cursor_position(cursor);
-            if app.virtualtext
+            if !app.agent.dismissed
                 && app.editor.is_none()
                 && app.notes_popup.is_none()
                 && app.palette.is_none()
@@ -616,6 +647,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 && app.selection.is_none()
             {
                 let row = app.cursor.0;
+                let ai = agent_note(row);
+                agent_here = ai.is_some();
                 let comment = markers
                     .as_ref()
                     .and_then(|rows| rows[row])
@@ -624,8 +657,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                     Some(true) => preview.locations[row].1,
                     _ => None,
                 };
-                if comment.is_some() || note_line.is_some() {
-                    draw_virtual_text(frame, app, cursor, comment, note_line);
+                if app.virtualtext && (comment.is_some() || note_line.is_some() || agent_here) {
+                    draw_virtual_text(frame, app, cursor, comment, note_line, ai);
                 }
             }
         }
@@ -668,7 +701,39 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         let status = prompt.as_deref().or(omission).unwrap_or(app.status.trim());
         frame.render_widget(Paragraph::new(status), areas[1]);
     }
-    frame.render_widget(Paragraph::new(app.bindings.legend()), areas[2]);
+    let legend = if app.agent.running() {
+        format!(
+            "Agent running · {} · :agent cancel",
+            app.agent.config.label()
+        )
+    } else if app.command.as_ref().is_some_and(|command| {
+        matches!(
+            command.text.split_whitespace().next(),
+            Some("ask" | "review")
+        )
+    }) {
+        app.agent_status()
+    } else if agent_here {
+        use crate::keybindings::Action;
+        let mut hints = [
+            (Action::ShowNotes, "read"),
+            (Action::ReplyAgent, "follow up"),
+            (Action::Comment, "edit comment"),
+        ]
+        .into_iter()
+        .filter_map(|(action, hint)| {
+            let key = app.bindings.short_label(action);
+            (!key.is_empty()).then(|| format!("{key} {hint}"))
+        })
+        .collect::<Vec<_>>();
+        if app.virtualtext {
+            hints.push("esc hide".into());
+        }
+        format!("AI · {}", hints.join(" · "))
+    } else {
+        app.bindings.legend()
+    };
+    frame.render_widget(Paragraph::new(legend), areas[2]);
     if app.popup_navigation() {
         draw_navigation_popup(frame, app);
     }
@@ -1303,6 +1368,7 @@ fn draw_virtual_text(
     cursor: Position,
     comment: Option<&crate::comments::Comment>,
     note_line: Option<usize>,
+    ai: Option<&crate::app::agent::Note>,
 ) {
     let area = app.preview_area;
     let above = cursor.y - area.y;
@@ -1327,7 +1393,11 @@ fn draw_virtual_text(
     });
     let columns = (area.width - 2).min(72) as usize;
     let accent = Style::default().fg(app.theme.comment);
-    let mut entries = comments.chain(notes);
+    let answers = ai
+        .into_iter()
+        .flat_map(|note| note.texts())
+        .map(|text| (" AI ", text));
+    let mut entries = answers.chain(comments).chain(notes);
     let Some((title, first)) = entries.next() else {
         return;
     };
@@ -1377,7 +1447,7 @@ fn draw_notes(frame: &mut Frame, popup: &mut crate::app::NotesPopup, theme: &cra
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(theme.border_focused))
-        .title(" Notes ")
+        .title(popup.title)
         .title_bottom(" ↑/↓ scroll · esc close ");
     let inner = block.inner(area);
     let lines: Vec<_> = wrapped_lines(&popup.text, inner.width as usize).collect();
@@ -1637,6 +1707,7 @@ pub fn run(app: &mut App) -> Result<()> {
         let terminal_setup = terminal_started.elapsed();
         loop {
             app.poll_analysis();
+            app.poll_agent();
             terminal.draw(|frame| draw(frame, app))?;
             // Copied text reaches the terminal clipboard only between frames.
             if let Some(text) = app.clipboard.take() {

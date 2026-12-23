@@ -1,3 +1,5 @@
+mod agent_context;
+mod agent_process;
 mod app;
 mod clipboard;
 mod commands;
@@ -57,6 +59,7 @@ fn help(keymap: Option<keybindings::Keymap>, config: Option<&std::path::Path>) -
         text.push_str(&format!("  {} - {}\n", setting.key, setting.summary));
     }
     text.push_str("  :set virtualtext / :set novirtualtext - show or hide comments and notes at the diff cursor\n");
+    text.push_str("\nExternal agent: opt in with [agent] enabled = true (default command: omp -p with tools disabled).\nOnly explicit questions/reviews send captured code and annotations to the configured CLI.\nAI notes stay in memory; show_notes reads them, reply_agent asks a follow-up, comment opens the editor.\n");
     text.push_str(
         "Command palette (command_palette): type to filter, Up/Down select, Enter runs, Escape cancels.\n",
     );
@@ -185,6 +188,10 @@ fn run() -> Result<i32> {
     };
     app.cursorline = loaded.appearance.cursorline;
     app.virtualtext = loaded.appearance.virtualtext;
+    app.agent.config = loaded.agent;
+    if app.agent.config.enabled && app.status.is_empty() {
+        app.status = app.agent_status();
+    }
     app.icons = loaded.appearance.icons;
     app.set_line_wrap(loaded.appearance.wrap);
     app.config_path = config.or_else(config::Config::default_path);

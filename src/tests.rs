@@ -1,4 +1,6 @@
 use super::*;
+#[path = "agent_tests.rs"]
+mod agent_tests;
 #[path = "quit_tests.rs"]
 mod quit_tests;
 use app::{App, Focus};
@@ -8078,6 +8080,12 @@ fn palette_entries_follow_the_registry_order() {
         "set virtualtext".into(),
         "set novirtualtext".into(),
         "help".into(),
+        "ask".into(),
+        "review".into(),
+        "review all".into(),
+        "agent".into(),
+        "agent status".into(),
+        "agent cancel".into(),
     ]);
     assert_eq!(
         entries
@@ -8089,8 +8097,13 @@ fn palette_entries_follow_the_registry_order() {
     // Bare `set` only errors and is not listed.
     assert!(!entries.iter().any(|entry| entry.text == "set"));
     for entry in &entries {
-        let summary = if entry.text == "help" {
-            commands::COMMANDS[2].summary
+        let summary = if !entry.text.starts_with("set ") {
+            let name = entry.text.split_whitespace().next().unwrap();
+            commands::COMMANDS
+                .iter()
+                .find(|command| command.name == name)
+                .unwrap()
+                .summary
         } else if entry.text == "set wrap" || entry.text == "set nowrap" {
             "save line wrapping in configuration"
         } else if entry.text == "set cursorline" || entry.text == "set nocursorline" {
@@ -8099,10 +8112,8 @@ fn palette_entries_follow_the_registry_order() {
             "save file icons in definition/reference results"
         } else if entry.text == "set virtualtext" || entry.text == "set novirtualtext" {
             "show or hide comments and notes at the diff cursor"
-        } else if entry.text.starts_with("set ") {
-            commands::SETTINGS[0].summary
         } else {
-            commands::COMMANDS[0].summary
+            commands::SETTINGS[0].summary
         };
         assert_eq!(entry.summary, summary, "{}", entry.text);
     }

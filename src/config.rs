@@ -10,6 +10,7 @@ use std::{
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    pub agent: crate::agent_process::Config,
     pub features: Features,
     pub appearance: Appearance,
     pub keybindings: BTreeMap<String, String>,
@@ -80,7 +81,12 @@ impl Default for Features {
 }
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
-        toml::from_str(text).context("invalid review configuration")
+        let config: Self = toml::from_str(text).context("invalid review configuration")?;
+        config
+            .agent
+            .validate()
+            .context("invalid [agent] configuration")?;
+        Ok(config)
     }
     pub fn load(explicit: Option<&Path>) -> Result<Self> {
         let default = Self::default_path();

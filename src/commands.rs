@@ -37,6 +37,24 @@ pub const COMMANDS: &[Command] = &[
         summary: "open help with the active bindings",
         values: None,
     },
+    Command {
+        name: "ask",
+        usage: "ask <question>",
+        summary: "ask the agent about the diff line or selection",
+        values: None,
+    },
+    Command {
+        name: "review",
+        usage: "review [all]",
+        summary: "ask the agent to review this file or all captured files",
+        values: Some(|| vec!["all"]),
+    },
+    Command {
+        name: "agent",
+        usage: "agent [status|cancel]",
+        summary: "show the agent, inspect its running command or cancel it",
+        values: Some(|| vec!["status", "cancel"]),
+    },
 ];
 
 pub struct Setting {
@@ -68,7 +86,12 @@ struct Completion {
 
 impl CommandLine {
     pub fn push(&mut self, character: char) {
-        if self.text.len() + character.len_utf8() <= LIMIT {
+        let limit = if self.text.starts_with("ask ") {
+            4096
+        } else {
+            LIMIT
+        };
+        if self.text.len() + character.len_utf8() <= limit {
             self.text.push(character);
         }
         self.completion = None;
@@ -320,6 +343,18 @@ pub fn execute(app: &mut App, text: &str) {
         .split_once(char::is_whitespace)
         .map_or((text, ""), |(name, argument)| (name, argument.trim()));
     match name {
+        "ask" => app.ask_agent(argument),
+        "review" => match argument {
+            "" => app.review(false),
+            "all" => app.review(true),
+            _ => app.status = "Usage: :review [all]".into(),
+        },
+        "agent" => match argument {
+            "status" => app.show_agent_command(),
+            "cancel" => app.cancel_agent(),
+            "" => app.status = app.agent_status(),
+            _ => app.status = "Usage: :agent [status|cancel]".into(),
+        },
         "help" if argument.is_empty() => {
             app.help = Some(crate::app::Help::default());
             app.bindings.clear();

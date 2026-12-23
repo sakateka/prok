@@ -108,17 +108,21 @@ impl Notes {
     }
 }
 
-fn parse_header(header: &str) -> Option<Note> {
+/// Split from the right: a Git path can itself contain colons. File notes and
+/// agent findings validate the path against different scopes.
+pub(crate) fn position(header: &str) -> Option<(&str, usize, usize)> {
     let (path_line, column) = header.rsplit_once(':')?;
     let (path, line) = path_line.rsplit_once(':')?;
-    let line: usize = line.parse().ok()?;
-    let column: usize = column.parse().ok()?;
-    if line == 0
-        || column == 0
-        || path.is_empty()
-        || !Path::new(path)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_)))
+    let line = line.parse().ok()?;
+    let column = column.parse().ok()?;
+    (!path.is_empty() && line > 0 && column > 0).then_some((path, line, column))
+}
+
+fn parse_header(header: &str) -> Option<Note> {
+    let (path, line, column) = position(header)?;
+    if !Path::new(path)
+        .components()
+        .all(|c| matches!(c, Component::Normal(_)))
     {
         return None;
     }
