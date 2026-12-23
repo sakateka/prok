@@ -444,6 +444,18 @@ impl Theme {
         self.captures.get(index as usize).copied().flatten()
     }
 
+    /// Ordinary, newly changed, and newly changed intraline backgrounds.
+    pub fn review_backgrounds(&self, added: bool) -> (Color, Color, Color) {
+        let (base, tint) = if added {
+            (self.added_bg, Color::Rgb(20, 165, 80))
+        } else {
+            (self.removed_bg, Color::Rgb(225, 40, 45))
+        };
+        let accent = blend(tint, base, 0.30).unwrap_or(tint);
+        let emphasis = blend(tint, base, 0.44).unwrap_or(tint);
+        (base, accent, emphasis)
+    }
+
     pub fn style(&self, role: Role) -> Style {
         let mut style = match role.base {
             Base::Plain => self

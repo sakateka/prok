@@ -125,6 +125,14 @@ hunk line numbers and undisplayed content do not. Binary marks follow the
 printed notice. Explicit unmarking applies across arguments too. Older state
 files are left untouched and their marks are not imported.
 
+When a reviewed file changes, prok keeps the full diff and uses stronger green
+and red backgrounds for `+` and `-` lines new since your last `m`. Reopening a
+file does not clear these colors. Mark it to accept the current diff; unmark
+it to forget the comparison. Disappeared edits leave no highlight on nearby
+lines. The comparison uses ordered line fingerprints saved with the mark, not
+source text. Older marks have no fingerprints until you mark the file again.
+Binary, unnumbered and oversized patches (over 20,000 rows) keep normal colors.
+
 Cycling with next/previous file remembers each diff's cursor, vertical and
 horizontal scroll, and after-changes mode. On exit these positions are saved
 for the current comparison, and the last file reopens on restart if its diff

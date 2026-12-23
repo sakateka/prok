@@ -3,6 +3,8 @@ use super::*;
 mod agent_tests;
 #[path = "quit_tests.rs"]
 mod quit_tests;
+#[path = "review_delta_tests.rs"]
+mod review_delta_tests;
 use app::{App, Focus};
 use crossterm::event::KeyCode;
 use ratatui::{
@@ -10538,6 +10540,52 @@ mod switch_file_diffs {
                 assert!(!shown(app).contains(&path));
             }
         }
+    }
+
+    #[test]
+    fn large_marked_file_stays_navigable_while_syntax_arrives_in_the_cache() {
+        let directory = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let path = directory.path().join("two.rs");
+        let prefix = "// unchanged source outside the patch\n".repeat(1000);
+        std::fs::write(&path, format!("{prefix}fn old() {{}}\n")).unwrap();
+        git_run(directory.path(), &["commit", "-qam", "large source"]);
+        change(directory.path());
+        std::fs::write(&path, format!("{prefix}fn new() {{ let text = \"я\"; }}\n")).unwrap();
+        let mut app = application(directory.path(), state.path());
+        app.key(KeyCode::Enter);
+        app.key_event(ctrl('j'));
+        app.key(KeyCode::Char('m'));
+        assert!(app.marks[1]);
+        app.key_event(ctrl('k'));
+        app.key_event(ctrl('j'));
+        assert!(shown(&app).contains("+fn new()"));
+        app.poll_diff_highlight();
+        app.key(KeyCode::Char('a'));
+        app.key(KeyCode::Char('G'));
+        let cursor = app.cursor;
+        app.key_event(ctrl('k'));
+        let other = app.preview.as_ref().unwrap().lines.clone();
+        let mut expected =
+            preview::Preview::item(directory.path(), &app.capture.items[1], &app.theme);
+        expected.toggle_after_changes(0, 0);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            app.poll_diff_highlight();
+            assert_eq!(app.preview.as_ref().unwrap().lines, other);
+            app.key_event(ctrl('j'));
+            if app.preview.as_ref().unwrap().lines == expected.lines {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "syntax never arrived");
+            app.key_event(ctrl('k'));
+            std::thread::yield_now();
+        }
+        assert_eq!(app.cursor, cursor);
+        app.key(KeyCode::Char('a'));
+        expected.toggle_after_changes(0, 0);
+        assert_eq!(app.preview.as_ref().unwrap().lines, expected.lines);
+        assert!(app.marks[1]);
     }
 
     #[test]

@@ -409,6 +409,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         app.layout_preview(text_area.height as usize, text_area.width as usize);
         let preview = app.preview.as_ref().expect("preview exists");
         let agent_rows = app.agent_patch_rows();
+        let delta = app.review_delta();
         let agent_note = |row: usize| {
             let patch_row = (*agent_rows.as_ref()?.get(row)?)?;
             app.agent.note(app.selected, patch_row)
@@ -429,7 +430,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             .iter()
             .filter_map(|&(row, left)| {
                 preview
-                    .visible(row, left, 1, app.viewport.1)
+                    .visible_with_delta(row, left, 1, app.viewport.1, delta)
                     .into_iter()
                     .next()
             })
@@ -1708,6 +1709,7 @@ pub fn run(app: &mut App) -> Result<()> {
         loop {
             app.poll_analysis();
             app.poll_agent();
+            app.poll_diff_highlight();
             terminal.draw(|frame| draw(frame, app))?;
             // Copied text reaches the terminal clipboard only between frames.
             if let Some(text) = app.clipboard.take() {

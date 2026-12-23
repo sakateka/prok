@@ -10,6 +10,9 @@ use tree_sitter_highlight::{HighlightConfiguration, HighlightEvent, Highlighter}
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+pub(crate) const MAX_ROWS: usize = 20_000;
+const MAX_ENRICHED_PATCH: usize = 256 * 1024;
+
 #[derive(Debug, Clone)]
 pub struct Preview {
     pub lines: Vec<Line<'static>>,
@@ -27,6 +30,7 @@ pub struct Preview {
     roles: Vec<Vec<Role>>,
     theme: Theme,
     lazy_source: Option<LazySource>,
+    pending_highlight: bool,
     /// Per-width cumulative row counts; the logical text remains authoritative.
     wrap_index: RefCell<Option<(usize, Rc<Vec<usize>>)>>,
 }
@@ -50,6 +54,7 @@ struct WrapCache {
 }
 
 type Captures = Vec<Option<u8>>;
+pub(crate) type DiffHighlight = Result<Vec<Captures>, String>;
 type MappedCaptures<'a> = (&'a source::Sources, &'a [Option<u8>], &'a [Option<u8>]);
 
 thread_local! {
@@ -555,8 +560,107 @@ impl Preview {
         preview
     }
 
+    /// A tiny patch can be backed by megabytes of source. Show all diff roles
+    /// immediately and enrich only the syntax captures off the UI thread.
+    pub fn open_item(cwd: &Path, item: &Item, theme: &Theme) -> Self {
+        if item.patch.len() <= MAX_ENRICHED_PATCH
+            && item
+                .captured_sources
+                .as_ref()
+                .is_some_and(|(old, new)| old.len() + new.len() > 64 * 1024)
+            && let Ok(text) = std::str::from_utf8(&item.patch)
+        {
+            let mut preview = Self::compose(text, None, None, true, false, theme);
+            if item.old_mode == "000000" {
+                preview.clear_new_file_background(theme);
+            }
+            preview.pending_highlight = true;
+            return preview;
+        }
+        Self::item(cwd, item, theme)
+    }
+
+    pub fn start_highlight(
+        &mut self,
+        cwd: &Path,
+        item: &Item,
+    ) -> Option<std::thread::JoinHandle<DiffHighlight>> {
+        if !self.pending_highlight {
+            return None;
+        }
+        let sources = match source::load(cwd, item) {
+            Ok(sources) => sources,
+            Err(error) => {
+                self.finish_highlight(Err(format!("Source enrichment unavailable: {error}")));
+                return None;
+            }
+        };
+        let locations = self.ordinary.as_deref().unwrap_or(self).locations.clone();
+        Some(std::thread::spawn(move || {
+            let old = syntax(&sources.old).map_err(|error| error.to_string())?;
+            let new = syntax(&sources.new).map_err(|error| error.to_string())?;
+            let old_starts = offsets(&sources.old.content);
+            let new_starts = offsets(&sources.new.content);
+            Ok(locations
+                .into_iter()
+                .map(|(before, after)| {
+                    let (content, starts, captures, number) = match (before, after) {
+                        (_, Some(line)) => (&sources.new.content, &new_starts, &new, line),
+                        (Some(line), None) => (&sources.old.content, &old_starts, &old, line),
+                        _ => return Vec::new(),
+                    };
+                    let Some(&start) = starts.get(number - 1) else {
+                        return Vec::new();
+                    };
+                    content[start..]
+                        .split('\n')
+                        .next()
+                        .unwrap_or_default()
+                        .grapheme_indices(true)
+                        .take(4095)
+                        .map(|(byte, _)| captures.get(start + byte).copied().flatten())
+                        .collect()
+                })
+                .collect())
+        }))
+    }
+
+    pub fn finish_highlight(&mut self, result: DiffHighlight) {
+        if !self.pending_highlight {
+            return;
+        }
+        let apply = |preview: &mut Self| {
+            preview.pending_highlight = false;
+            match &result {
+                Ok(captures) => {
+                    let rows = preview.patch_rows();
+                    for (roles, row) in preview.roles.iter_mut().zip(rows) {
+                        if let Some(colors) = row.and_then(|row| captures.get(row)) {
+                            for (role, &capture) in roles.iter_mut().skip(1).zip(colors) {
+                                role.capture = capture;
+                            }
+                        }
+                    }
+                }
+                Err(reason) => preview.add_reason(reason),
+            }
+        };
+        apply(self);
+        if let Some(ordinary) = self.ordinary.as_deref_mut() {
+            apply(ordinary);
+        }
+        let theme = self.theme;
+        self.restyle(&theme);
+    }
+
+    pub fn ensure_theme(&mut self, theme: &Theme) {
+        if self.theme != *theme {
+            self.restyle(theme);
+        }
+    }
+
     pub fn item(cwd: &Path, item: &Item, theme: &Theme) -> Self {
-        if item.patch.len() > 256 * 1024 {
+        if item.patch.len() > MAX_ENRICHED_PATCH {
             let mut preview = Self::compose(
                 &crate::git::visible_bytes(&item.patch),
                 None,
@@ -629,7 +733,7 @@ impl Preview {
         theme: &Theme,
     ) -> Self {
         let mut rows = patch.split_terminator('\n');
-        let raw: Vec<_> = rows.by_ref().take(20000).collect();
+        let raw: Vec<_> = rows.by_ref().take(MAX_ROWS).collect();
         let omitted_rows = rows.next().is_some();
         let mut omitted_columns = false;
         let mut remaining = (0, 0);
@@ -837,6 +941,7 @@ impl Preview {
             roles,
             theme: *theme,
             lazy_source: None,
+            pending_highlight: false,
             wrap_index: RefCell::new(None),
         };
         preview.restyle(theme);
@@ -997,7 +1102,7 @@ impl Preview {
         theme: &Theme,
     ) -> anyhow::Result<(Self, usize)> {
         anyhow::ensure!(
-            line > 0 && line <= 20000,
+            line > 0 && line <= MAX_ROWS,
             "Target unavailable: source row {line} exceeds the 20000-row display limit"
         );
         let text = std::str::from_utf8(&source.bytes)?;
@@ -1500,6 +1605,17 @@ impl Preview {
         height: usize,
         width: usize,
     ) -> Vec<Line<'static>> {
+        self.visible_with_delta(top, left, height, width, None)
+    }
+
+    pub fn visible_with_delta(
+        &self,
+        top: usize,
+        left: usize,
+        height: usize,
+        width: usize,
+        delta: Option<&crate::review_delta::Changes>,
+    ) -> Vec<Line<'static>> {
         if self.is_lazy_source() {
             return (top..top.saturating_add(height).min(self.row_count()))
                 .filter_map(|row| {
@@ -1588,6 +1704,18 @@ impl Preview {
             })
             .enumerate()
             .map(|(row, mut line)| {
+                if let Some(delta) = delta
+                    && let Some(location) = self.locations.get(top + row)
+                    && delta.contains(location)
+                {
+                    let (base, accent, emphasis) =
+                        self.theme.review_backgrounds(location.1.is_some());
+                    line.style = line.style.bg(accent);
+                    for span in &mut line.spans {
+                        let emphasized = span.style.bg.is_some_and(|bg| bg != base);
+                        span.style = span.style.bg(if emphasized { emphasis } else { accent });
+                    }
+                }
                 if let Some(search) = &self.search {
                     let first = search.matches.partition_point(|m| m.row < top + row);
                     let matches = &search.matches

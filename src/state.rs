@@ -1,4 +1,4 @@
-use crate::git::Item;
+use crate::{git::Item, review_delta::Baseline};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -14,6 +14,8 @@ use std::{
 struct Saved {
     version: u32,
     marks: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    baselines: BTreeMap<String, Baseline>,
 }
 
 pub fn digest(parts: impl IntoIterator<Item = impl AsRef<[u8]>>) -> String {
@@ -145,6 +147,7 @@ impl Store {
                 return Ok(Saved {
                     version: 3,
                     marks: BTreeMap::new(),
+                    baselines: BTreeMap::new(),
                 });
             }
             Err(error) => return Err(error).context("cannot read review state"),
@@ -157,12 +160,30 @@ impl Store {
         Ok(saved)
     }
 
+    pub fn load_reviews(&self, items: &[Item]) -> Result<(Vec<bool>, BTreeMap<usize, Baseline>)> {
+        let mut saved = self.records()?;
+        let mut marks = Vec::with_capacity(items.len());
+        let mut baselines = BTreeMap::new();
+        for (index, item) in items.iter().enumerate() {
+            let key = digest([&item.new_path]);
+            let prior = saved.marks.get(&key);
+            let reviewed = prior.is_some_and(|id| *id == item.patch_identity());
+            marks.push(reviewed);
+            if !reviewed
+                && prior.is_some()
+                && let std::collections::btree_map::Entry::Occupied(entry) =
+                    saved.baselines.entry(key)
+                && entry.get().matches(item)
+            {
+                baselines.insert(index, entry.remove());
+            }
+        }
+        Ok((marks, baselines))
+    }
+
+    #[cfg(test)]
     pub fn load(&self, items: &[Item]) -> Result<Vec<bool>> {
-        let saved = self.records()?;
-        Ok(items
-            .iter()
-            .map(|item| saved.marks.get(&digest([&item.new_path])) == Some(&item.patch_identity()))
-            .collect())
+        self.load_reviews(items).map(|(marks, _)| marks)
     }
 
     /// Only explicit decisions are updated. A stale instance must not write
@@ -193,6 +214,11 @@ impl Store {
         let mut saved = self.records()?;
         for (item, mark) in updates {
             let key = digest([&item.new_path]);
+            if mark && let Some(baseline) = Baseline::capture(item) {
+                saved.baselines.insert(key.clone(), baseline);
+            } else {
+                saved.baselines.remove(&key);
+            }
             if mark {
                 saved.marks.insert(key, item.patch_identity());
             } else {

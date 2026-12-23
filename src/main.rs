@@ -12,6 +12,7 @@ mod motion;
 mod navigation;
 mod notes;
 mod preview;
+mod review_delta;
 mod search;
 mod source;
 mod state;

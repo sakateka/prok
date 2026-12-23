@@ -140,6 +140,7 @@ pub struct App {
     pub capture: Capture,
     pub store: Store,
     pub marks: Vec<bool>,
+    baselines: std::collections::BTreeMap<usize, crate::review_delta::Baseline>,
     pub selected: usize,
     pub preview: Option<Preview>,
     pub focus: Focus,
@@ -169,6 +170,10 @@ pub struct App {
     pub cursor: (usize, usize),
     history: Vec<View>,
     diff_views: std::collections::BTreeMap<usize, DiffView>,
+    diff_highlight: Option<(
+        usize,
+        std::thread::JoinHandle<crate::preview::DiffHighlight>,
+    )>,
     positions: crate::state::Positions,
     initial_positions: crate::state::Positions,
     positions_error: bool,
@@ -221,7 +226,6 @@ pub struct Navigation {
     pub viewport: usize,
     position: Option<(usize, usize, usize)>,
 }
-#[derive(Clone)]
 struct DiffView {
     preview: Preview,
     cursor: (usize, usize),
@@ -250,10 +254,11 @@ struct View {
 }
 impl App {
     pub fn new(capture: Capture, store: Store) -> Self {
-        let (marks, status, state_error) = match store.load(&capture.items) {
-            Ok(marks) => (marks, capture.diagnostic.clone(), false),
+        let (marks, baselines, status, state_error) = match store.load_reviews(&capture.items) {
+            Ok((marks, baselines)) => (marks, baselines, capture.diagnostic.clone(), false),
             Err(error) => (
                 vec![false; capture.items.len()],
+                Default::default(),
                 format!("{error:#}; marking is disabled to preserve prior state"),
                 true,
             ),
@@ -334,12 +339,14 @@ impl App {
             timed_navigation: None,
             history: Vec::new(),
             diff_views: std::collections::BTreeMap::new(),
+            diff_highlight: None,
             initial_positions: positions.clone(),
             positions,
             positions_error,
             capture,
             store,
             marks,
+            baselines,
             selected: 0,
             preview,
             focus: if original {
@@ -1615,7 +1622,7 @@ impl App {
             let key = item.patch_identity();
             let saved = self.initial_positions.files.get(&key).cloned();
             self.positions.last = Some(key);
-            let mut preview = Preview::item(&self.capture.cwd, item, &self.theme);
+            let mut preview = Preview::open_item(&self.capture.cwd, item, &self.theme);
             if saved
                 .as_ref()
                 .is_some_and(|position| position.after_changes)
@@ -1764,6 +1771,37 @@ impl App {
         Ok((Preview::full_source(&source, &self.theme), id))
     }
 
+    /// One syntax job at a time. Rapid navigation skips intermediate files
+    /// rather than queuing an entire review behind a large source file.
+    pub fn poll_diff_highlight(&mut self) {
+        if let Some((_, job)) = &self.diff_highlight {
+            if !job.is_finished() {
+                return;
+            }
+            let (index, job) = self.diff_highlight.take().unwrap();
+            let target = if self.selected == index && self.file_diff_open() {
+                self.preview.as_mut()
+            } else {
+                self.diff_views
+                    .get_mut(&index)
+                    .map(|view| &mut view.preview)
+            };
+            let result = job
+                .join()
+                .unwrap_or_else(|_| Err("Syntax highlighting failed".into()));
+            if let Some(preview) = target {
+                preview.finish_highlight(result);
+            }
+        }
+        if self.file_diff_open()
+            && let Some(preview) = &mut self.preview
+            && let Some(job) =
+                preview.start_highlight(&self.capture.cwd, &self.capture.items[self.selected])
+        {
+            self.diff_highlight = Some((self.selected, job));
+        }
+    }
+
     fn search_buffer(&mut self, key: KeyCode, count: usize) {
         let Some(preview) = &mut self.preview else {
             return;
@@ -1904,11 +1942,11 @@ impl App {
             ((selected + len - 1) % len, selected == 0)
         };
         let focus = self.focus;
-        if let Some(preview) = &self.preview {
+        if let Some(preview) = self.preview.take() {
             self.diff_views.insert(
                 selected,
                 DiffView {
-                    preview: preview.clone(),
+                    preview,
                     cursor: self.cursor,
                     top: self.top,
                     top_segment: self.top_segment,
@@ -1919,15 +1957,18 @@ impl App {
         self.selected = next;
         // History views belong to the previous file; drop them as `select` does.
         self.abandon_navigation();
-        self.open_diff();
-        if let Some(mut view) = self.diff_views.get(&next).cloned() {
-            view.preview.restyle(&self.theme);
+        if let Some(mut view) = self.diff_views.remove(&next) {
+            self.selection = None;
+            self.positions.last = Some(self.capture.items[next].patch_identity());
+            view.preview.ensure_theme(&self.theme);
             self.preview = Some(view.preview);
             self.cursor = view.cursor;
             self.top = view.top;
             self.top_segment = view.top_segment;
             self.left = view.left;
             self.keep_cursor_visible();
+        } else {
+            self.open_diff();
         }
         self.focus = focus;
         self.keep_selection_visible();
@@ -2493,6 +2534,12 @@ impl App {
         .then_some((id, line, col))
     }
 
+    pub fn review_delta(&self) -> Option<&crate::review_delta::Changes> {
+        let baseline = self.baselines.get(&self.selected)?;
+        self.file_diff_open()
+            .then(|| baseline.changes(&self.capture.items[self.selected]))
+    }
+
     fn toggle_mark(&mut self) {
         if self.capture.unavailable.is_some() {
             self.status = "Marks are unavailable: file boundaries were not proven".into();
@@ -2501,15 +2548,14 @@ impl App {
         if self.state_error {
             return;
         }
-        if let Some(mark) = self.marks.get(self.selected) {
-            let mut next = self.marks.clone();
-            next[self.selected] = !mark;
+        if let Some(mark) = self.marks.get_mut(self.selected) {
             match self
                 .store
-                .save_mark(&self.capture.items[self.selected], next[self.selected])
+                .save_mark(&self.capture.items[self.selected], !*mark)
             {
                 Ok(()) => {
-                    self.marks = next;
+                    *mark = !*mark;
+                    self.baselines.remove(&self.selected);
                     self.status = "Review mark saved".into();
                 }
                 Err(error) => self.status = format!("Mark not saved: {error:#}"),
