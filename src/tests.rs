@@ -2921,6 +2921,153 @@ fn full_file_uses_selected_side_for_context_and_reports_missing_source() {
 }
 
 #[test]
+fn full_file_large_capture_search_copy_wrap_and_return() {
+    let directory = fixture();
+    let long_line = format!("{}\t\\needle界", "x".repeat(5000));
+    let content = format!("old\n{}{}\n", "middle\n".repeat(20000), long_line);
+    std::fs::write(directory.path().join("one.rs"), &content).unwrap();
+    git_run(directory.path(), &["add", "one.rs"]);
+    git_run(directory.path(), &["commit", "-qm", "large source"]);
+    std::fs::write(
+        directory.path().join("one.rs"),
+        content.replacen("old\n", "new\n", 1),
+    )
+    .unwrap();
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut app = application(directory.path(), state_dir.path());
+    app.key(KeyCode::Enter);
+    screen(&mut app, 100, 20);
+    let added = app
+        .preview
+        .as_ref()
+        .unwrap()
+        .locations
+        .iter()
+        .position(|location| *location == (None, Some(1)))
+        .unwrap();
+    app.cursor = (added, 1);
+    let original = (app.cursor, app.top, app.left);
+    let catalog_size = app.capture.catalog.sources.len();
+    app.key(KeyCode::Char('f'));
+    assert_eq!(app.preview.as_ref().unwrap().row_count(), 20002);
+    assert!(app.preview.as_ref().unwrap().is_lazy_source());
+    assert!(app.preview.as_ref().unwrap().lines.is_empty());
+    assert!(app.preview.as_ref().unwrap().locations.is_empty());
+    app.key(KeyCode::Char('/'));
+    for key in "needle".chars() {
+        app.key(KeyCode::Char(key));
+    }
+    app.key(KeyCode::Enter);
+    assert_eq!(app.cursor.0, 20001);
+    assert!(app.cursor.1 > 4096);
+    assert!(screen_text(&screen(&mut app, 100, 20)).contains("needle"));
+    assert!(
+        app.preview
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .unwrap()
+            .matches
+            .is_empty()
+    );
+    app.key(KeyCode::Char('v'));
+    app.key(KeyCode::Char('$'));
+    app.key(KeyCode::Char('y'));
+    assert_eq!(app.clipboard.take().unwrap(), "needle界");
+    app.key(KeyCode::Char('V'));
+    app.key(KeyCode::Char('y'));
+    assert_eq!(app.clipboard.take().unwrap(), format!("{long_line}\n"));
+    app.wrap = true;
+    assert!(screen_text(&screen(&mut app, 100, 20)).contains("needle"));
+    app.wrap = false;
+    app.key(KeyCode::Char('['));
+    assert_eq!(app.preview.as_ref().unwrap().row_count(), 20002);
+    app.key(KeyCode::Esc);
+    assert_eq!((app.cursor, app.top, app.left), original);
+    assert_eq!(app.capture.catalog.sources.len(), catalog_size);
+    assert!(app.marks.iter().all(|mark| !mark));
+}
+
+#[test]
+fn full_source_lazy_maps_unicode_and_searches_without_indexing_matches() {
+    let mut catalog = source::Catalog::default();
+    let header = "\t界e\u{301}\\\u{1b}end";
+    let body = format!("{header}\n{}TAIL\n", "a".repeat(300_000));
+    catalog.insert(
+        source::ComparedSide::New,
+        b"large.txt".to_vec(),
+        body.into_bytes(),
+    );
+    let source = &catalog.sources[0];
+    let ordinary = preview::Preview::source(source, &theme::Theme::default());
+    let full = preview::Preview::full_source(source, &theme::Theme::default());
+    for (cell, mapping) in ordinary.cells[0].iter().enumerate() {
+        assert_eq!(full.hit_test(0, cell), *mapping);
+        if let Some(scalar) = mapping {
+            assert_eq!(
+                full.source_cell(0, *scalar),
+                ordinary.cells[0].iter().position(|v| v == mapping)
+            );
+        }
+    }
+    let search = search::BufferSearch::lazy("TAIL".into(), true, false);
+    let (found, _, total) = search.next_lazy(&full, (0, 0), false, 1).unwrap();
+    assert_eq!((found.row, found.start, total), (1, 300_000, 1));
+    assert!(search.matches.is_empty());
+}
+
+#[test]
+fn full_file_leaves_diff_open_for_unavailable_position() {
+    let directory = fixture();
+    change(directory.path());
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut app = application(directory.path(), state_dir.path());
+    app.key(KeyCode::Enter);
+    let preview = app.preview.as_mut().unwrap();
+    let row = preview
+        .locations
+        .iter()
+        .position(|location| *location == (None, Some(2)))
+        .unwrap();
+    preview.locations[row] = (None, Some(100_000));
+    app.cursor = (row, 1);
+    let before = app.preview.as_ref().unwrap().lines.clone();
+    app.key(KeyCode::Char('f'));
+    assert!(
+        app.status.contains("outside the captured file"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.cursor, (row, 1));
+    assert_eq!(app.preview.as_ref().unwrap().lines, before);
+}
+
+#[test]
+fn full_file_rejects_git_classified_binary_text() {
+    let directory = fixture();
+    std::fs::write(directory.path().join(".gitattributes"), "one.rs -diff\n").unwrap();
+    git_run(directory.path(), &["add", ".gitattributes"]);
+    git_run(directory.path(), &["commit", "-qm", "classify as binary"]);
+    change(directory.path());
+    let state_dir = tempfile::tempdir().unwrap();
+    let mut app = application(directory.path(), state_dir.path());
+    app.key(KeyCode::Enter);
+    let original = app.preview.as_ref().unwrap().lines.clone();
+    assert_eq!(
+        app.capture.items[app.selected].statistics(),
+        git::Statistics::Binary
+    );
+    app.key(KeyCode::Char('f'));
+    assert!(
+        app.status.contains("Git classified this diff as binary"),
+        "{}",
+        app.status
+    );
+    assert_eq!(app.preview.as_ref().unwrap().lines, original);
+}
+
+#[test]
 fn full_file_opens_non_navigation_files_and_deleted_files() {
     let directory = fixture();
     std::fs::write(directory.path().join("readme.md"), "first\nold\nlast\n").unwrap();
@@ -2945,7 +3092,9 @@ fn full_file_opens_non_navigation_files_and_deleted_files() {
     app.key(KeyCode::Esc);
     app.key(KeyCode::Char('j'));
     app.key(KeyCode::Enter);
+    let catalog_size = app.capture.catalog.sources.len();
     app.key(KeyCode::Char('f'));
+    assert_eq!(app.capture.catalog.sources.len(), catalog_size);
     assert!(
         app.preview
             .as_ref()

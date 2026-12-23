@@ -436,20 +436,18 @@ impl App {
         if let Some(preview) = &self.preview {
             self.top = self
                 .top
-                .min(preview.lines.len().saturating_sub(self.viewport.0));
+                .min(preview.row_count().saturating_sub(self.viewport.0));
             self.left = self.left.min(preview.width.saturating_sub(self.viewport.1));
         }
     }
 
     fn clamp_cursor(&mut self) {
         if let Some(preview) = &self.preview {
-            self.cursor.0 = self.cursor.0.min(preview.lines.len().saturating_sub(1));
-            self.cursor.1 = self.cursor.1.min(
-                preview
-                    .lines
-                    .get(self.cursor.0)
-                    .map_or(0, |line| line.width().saturating_sub(1)),
-            );
+            self.cursor.0 = self.cursor.0.min(preview.row_count().saturating_sub(1));
+            self.cursor.1 = self
+                .cursor
+                .1
+                .min(preview.row_width(self.cursor.0).saturating_sub(1));
         } else {
             self.cursor = (0, 0);
         }
@@ -795,12 +793,11 @@ impl App {
                 } else {
                     (self.top + offset, self.left + x)
                 };
-                if self
-                    .preview
-                    .as_ref()
-                    .and_then(|preview| preview.lines.get(row))
-                    .is_some_and(|line| column < line.width() || (column == 0 && line.width() == 0))
-                {
+                if self.preview.as_ref().is_some_and(|preview| {
+                    row < preview.row_count()
+                        && (column < preview.row_width(row)
+                            || (column == 0 && preview.row_width(row) == 0))
+                }) {
                     self.cursor = (row, column);
                 } else {
                     self.status = "No retained text at clicked position; cursor unchanged".into();
@@ -1040,6 +1037,7 @@ impl App {
             ToggleAfterChanges
                 if buffer
                     && self.source.is_none()
+                    && !self.full_file
                     && !self.documentation
                     && !self.definition_preview
                     && self.capture.unavailable.is_none() =>
@@ -1112,7 +1110,7 @@ impl App {
                 } else if self.focus == Focus::Files {
                     self.capture.items.len()
                 } else {
-                    self.preview.as_ref().map_or(0, |p| p.lines.len())
+                    self.preview.as_ref().map_or(0, |p| p.row_count())
                 };
                 self.go_to_row(if explicit {
                     count.saturating_sub(1)
@@ -1158,12 +1156,22 @@ impl App {
                     _ => 'E',
                 };
                 if let Some(preview) = &self.preview {
-                    self.cursor = crate::motion::word(&preview.lines, self.cursor, motion, count);
+                    self.cursor = if preview.is_lazy_source() {
+                        crate::search::lazy_motion(preview, self.cursor, motion, count)
+                    } else {
+                        crate::motion::word(&preview.lines, self.cursor, motion, count)
+                    };
                 }
                 self.keep_cursor_visible();
             }
             LineStart | FirstNonblank | LineEnd if buffer => {
-                if let Some(line) = self
+                if let Some(preview) = self.preview.as_ref().filter(|p| p.is_lazy_source()) {
+                    self.cursor.1 = match action {
+                        LineStart => 0,
+                        FirstNonblank => preview.first_nonblank(self.cursor.0),
+                        _ => preview.row_width(self.cursor.0).saturating_sub(1),
+                    };
+                } else if let Some(line) = self
                     .preview
                     .as_ref()
                     .and_then(|p| p.lines.get(self.cursor.0))
@@ -1434,10 +1442,21 @@ impl App {
             return;
         };
         if let Some(preview) = &mut self.preview {
-            let search = crate::search::BufferSearch::literal(&preview.lines, &prompt.query);
-            if let Some(found) = search.next(prompt.origin, false, 1) {
-                let index = search.matches.iter().position(|m| *m == found).unwrap_or(0);
-                prompt.summary = format!("{}/{}", index + 1, search.matches.len());
+            let search = if preview.is_lazy_source() {
+                crate::search::BufferSearch::lazy(prompt.query.clone(), true, false)
+            } else {
+                crate::search::BufferSearch::literal(&preview.lines, &prompt.query)
+            };
+            let found = if search.lazy {
+                search.next_lazy(preview, prompt.origin, false, 1)
+            } else {
+                search.next(prompt.origin, false, 1).map(|found| {
+                    let index = search.matches.iter().position(|m| *m == found).unwrap_or(0);
+                    (found, index + 1, search.matches.len())
+                })
+            };
+            if let Some((found, index, total)) = found {
+                prompt.summary = format!("{index}/{total}");
                 self.cursor = (found.row, found.start);
                 preview.search = Some(search);
             } else {
@@ -1473,10 +1492,11 @@ impl App {
                 previous
             })
         } else {
-            Some(crate::search::BufferSearch::literal(
-                &preview.lines,
-                &prompt.query,
-            ))
+            Some(if preview.is_lazy_source() {
+                crate::search::BufferSearch::lazy(prompt.query.clone(), true, false)
+            } else {
+                crate::search::BufferSearch::literal(&preview.lines, &prompt.query)
+            })
         };
         self.search_buffer(KeyCode::Char('n'), 1);
     }
@@ -1635,52 +1655,13 @@ impl App {
             _ => self.side,
         };
         let line = if side == ComparedSide::Old { old } else { new };
-        let path = if side == ComparedSide::Old {
-            item.old_path.clone()
-        } else {
-            item.new_path.clone()
-        };
-        // Changed files may be excluded from the navigation catalog by file
-        // type or its analysis budget. Their proven captured bytes are still
-        // available for viewing, and can be registered lazily for navigation.
-        if let Some((old_bytes, new_bytes)) = &item.captured_sources {
-            for (file_side, file_path, mode, bytes) in [
-                (ComparedSide::Old, &item.old_path, &item.old_mode, old_bytes),
-                (ComparedSide::New, &item.new_path, &item.new_mode, new_bytes),
-            ] {
-                if matches!(mode.as_str(), "100644" | "100755")
-                    && !bytes.contains(&0)
-                    && self.capture.catalog.find(file_side, file_path).is_none()
-                {
-                    self.capture
-                        .catalog
-                        .insert(file_side, file_path.clone(), bytes.clone());
-                }
+        let (source_preview, id) = match self.full_file_preview(side) {
+            Ok(result) => result,
+            Err(message) => {
+                self.status = message;
+                return;
             }
-        } else {
-            self.status = "Full source unavailable: compared content was not proven".into();
-            return;
-        }
-        let Some(id) = self.capture.catalog.find(side, &path) else {
-            self.status = format!(
-                "Full {} source unavailable for this comparison",
-                side.label()
-            );
-            return;
         };
-        let expected = item
-            .captured_sources
-            .as_ref()
-            .map(
-                |(old, new)| {
-                    if side == ComparedSide::Old { old } else { new }
-                },
-            )
-            .expect("captured sources checked above");
-        if self.capture.catalog.sources[id].bytes.as_ref() != expected.as_slice() {
-            self.status = "Full source unavailable: captured content does not match".into();
-            return;
-        }
         let column = preview
             .cells
             .get(self.cursor.0)
@@ -1688,20 +1669,15 @@ impl App {
             .copied()
             .flatten()
             .unwrap_or(0);
-        let source_preview = Preview::source(&self.capture.catalog.sources[id], &self.theme);
         let row = line.unwrap_or(1).saturating_sub(1);
-        if row >= source_preview.lines.len() && line.is_some() {
-            self.status = "Full source position is outside the retained display".into();
+        if row >= source_preview.row_count() && line.is_some() {
+            self.status = "Full source position is outside the captured file".into();
             return;
         }
-        let col = source_preview
-            .cells
-            .get(row)
-            .and_then(|cells| cells.iter().position(|cell| *cell == Some(column)))
-            .unwrap_or(0);
+        let col = source_preview.source_cell(row, column).unwrap_or(0);
         self.save_view();
         self.preview = Some(source_preview);
-        self.source = Some(id);
+        self.source = id;
         self.side = side;
         self.file_diff = false;
         self.full_file = true;
@@ -1718,17 +1694,73 @@ impl App {
         self.keep_cursor_visible();
     }
 
+    /// Build a view from the comparison's proved bytes without extending the
+    /// worker's bounded navigation catalog.
+    fn full_file_preview(&self, side: ComparedSide) -> Result<(Preview, Option<usize>), String> {
+        let item = &self.capture.items[self.selected];
+        if item.statistics() == crate::git::Statistics::Binary {
+            return Err("Full source unavailable: Git classified this diff as binary".into());
+        }
+        let (old, new) = item
+            .captured_sources
+            .as_ref()
+            .ok_or_else(|| "Full source unavailable: compared content was not proven".to_owned())?;
+        let (path, mode, bytes) = if side == ComparedSide::Old {
+            (&item.old_path, &item.old_mode, old)
+        } else {
+            (&item.new_path, &item.new_mode, new)
+        };
+        if !matches!(mode.as_str(), "100644" | "100755") {
+            return Err(format!(
+                "Full {} source unavailable for this comparison",
+                side.label()
+            ));
+        }
+        if bytes.contains(&0) {
+            return Err("Full source unavailable: captured source is binary".into());
+        }
+        if std::str::from_utf8(bytes).is_err() {
+            return Err("Full source unavailable: captured source is not UTF-8".into());
+        }
+        let id = self.capture.catalog.find(side, path);
+        let source = if let Some(id) = id {
+            let source = &self.capture.catalog.sources[id];
+            if source.bytes.as_ref() != bytes.as_ref() {
+                return Err("Full source unavailable: captured content does not match".into());
+            }
+            source.clone()
+        } else {
+            crate::source::CapturedSource {
+                side,
+                path: path.clone(),
+                bytes: bytes.clone(),
+                identity: crate::state::digest([bytes.as_ref()]),
+            }
+        };
+        Ok((Preview::full_source(&source, &self.theme), id))
+    }
+
     fn search_buffer(&mut self, key: KeyCode, count: usize) {
         let Some(preview) = &mut self.preview else {
             return;
         };
         let mut origin = self.cursor;
         if matches!(key, KeyCode::Char('*' | '#')) {
-            let Some((search, start)) = crate::search::BufferSearch::at_cursor(
-                &preview.lines,
-                self.cursor,
-                key == KeyCode::Char('#'),
-            ) else {
+            let result = if preview.is_lazy_source() {
+                crate::search::lazy_word_at(preview, self.cursor).map(|(word, start)| {
+                    (
+                        crate::search::BufferSearch::lazy(word, false, key == KeyCode::Char('#')),
+                        (self.cursor.0, start),
+                    )
+                })
+            } else {
+                crate::search::BufferSearch::at_cursor(
+                    &preview.lines,
+                    self.cursor,
+                    key == KeyCode::Char('#'),
+                )
+            };
+            let Some((search, start)) = result else {
                 self.status = "No word under cursor".into();
                 return;
             };
@@ -1739,10 +1771,19 @@ impl App {
             self.status = "No previous buffer search".into();
             return;
         };
-        if let Some(found) = search.next(origin, key == KeyCode::Char('N'), count) {
+        let found = if search.lazy {
+            search.next_lazy(preview, origin, key == KeyCode::Char('N'), count)
+        } else {
+            search
+                .next(origin, key == KeyCode::Char('N'), count)
+                .map(|found| {
+                    let index = search.matches.iter().position(|m| *m == found).unwrap_or(0);
+                    (found, index + 1, search.matches.len())
+                })
+        };
+        if let Some((found, index, total)) = found {
             self.cursor = (found.row, found.start);
-            let index = search.matches.iter().position(|m| *m == found).unwrap_or(0);
-            self.status = format!("/{} · {}/{}", search.word, index + 1, search.matches.len());
+            self.status = format!("/{} · {index}/{total}", search.word);
             self.keep_cursor_visible();
         } else {
             self.status = format!("/{} · no displayed matches", search.word);
@@ -1946,7 +1987,8 @@ impl App {
         }
         if operation != Operation::Search
             && self.navigation.is_none()
-            && self.source.is_some_and(|id| id >= self.indexed_sources)
+            && (self.source.is_some_and(|id| id >= self.indexed_sources)
+                || (self.full_file && self.source.is_none()))
         {
             self.status = "Navigation unavailable: this source was not indexed".into();
             return;
@@ -2321,6 +2363,19 @@ impl App {
             }
             return;
         }
+        if self.full_file {
+            match self.full_file_preview(side) {
+                Ok((preview, id)) => {
+                    self.selection = None;
+                    self.side = side;
+                    self.source = id;
+                    self.preview = Some(preview);
+                    self.keep_cursor_visible();
+                }
+                Err(message) => self.status = message,
+            }
+            return;
+        }
         if let Some(id) = self.source {
             let current = &self.capture.catalog.sources[id];
             let path = if self.full_file {
@@ -2366,7 +2421,7 @@ impl App {
             return None;
         }
         let preview = self.preview.as_ref()?;
-        let (old, new) = *preview.locations.get(self.cursor.0)?;
+        let (old, new) = preview.location(self.cursor.0)?;
         let (side, line) = match (old, new) {
             (Some(line), None) => (ComparedSide::Old, line),
             (None, Some(line)) => (ComparedSide::New, line),
@@ -2454,6 +2509,7 @@ impl App {
         };
         if self.navigation.is_some()
             || self.source.is_some()
+            || self.full_file
             || self.documentation
             || self.definition_preview
             || self.capture.items.get(self.selected).is_none()
@@ -2727,19 +2783,39 @@ impl App {
             preview.lines.get(row).map(|line| Row {
                 text: Cow::Owned(line.to_string()),
                 cells: None,
+                source_display: false,
             })
         };
+        if preview.is_lazy_source() {
+            return extract(start, end, linewise, |row| {
+                preview.lazy_row(row).map(|text| Row {
+                    text: Cow::Borrowed(text),
+                    cells: None,
+                    source_display: true,
+                })
+            });
+        }
         if preview.cells.is_empty() {
             return extract(start, end, linewise, rendered);
         }
-        if let Some(id) = self.source {
-            let Some(source) = self
-                .capture
-                .catalog
-                .sources
-                .get(id)
-                .and_then(|source| std::str::from_utf8(&source.bytes).ok())
-            else {
+        if self.source.is_some() || self.full_file {
+            let bytes = if self.full_file {
+                self.capture.items[self.selected]
+                    .captured_sources
+                    .as_ref()
+                    .map(|(old, new)| {
+                        if self.side == ComparedSide::Old {
+                            old.as_ref()
+                        } else {
+                            new.as_ref()
+                        }
+                    })
+            } else {
+                self.source
+                    .and_then(|id| self.capture.catalog.sources.get(id))
+                    .map(|source| source.bytes.as_ref())
+            };
+            let Some(source) = bytes.and_then(|bytes| std::str::from_utf8(bytes).ok()) else {
                 return extract(start, end, linewise, rendered);
             };
             let lines: Vec<&str> = source.split_terminator('\n').collect();
@@ -2750,6 +2826,7 @@ impl App {
                     .map(|(text, cells)| Row {
                         text: Cow::Borrowed(*text),
                         cells: Some(Cow::Borrowed(cells.as_slice())),
+                        source_display: false,
                     })
                     .or_else(|| rendered(row))
             });
@@ -2788,6 +2865,7 @@ impl App {
             Some(Row {
                 text: Cow::Borrowed(line),
                 cells: Some(Cow::Owned(cells)),
+                source_display: false,
             })
         };
         // Appended rows such as Git stderr have no patch line.

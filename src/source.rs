@@ -198,7 +198,7 @@ pub fn load(cwd: &Path, item: &Item) -> Result<Sources> {
         bail!("source enrichment requires mapped ordinary patch sources");
     }
     let (old_bytes, new_bytes) = if let Some((old, new)) = &item.captured_sources {
-        (old.clone(), new.clone())
+        (old.to_vec(), new.to_vec())
     } else {
         let reconstructed = reconstruct(cwd, item)?;
         (reconstructed.old, reconstructed.new)

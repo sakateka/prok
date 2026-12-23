@@ -26,8 +26,27 @@ pub struct Preview {
     /// Theme-independent meaning of every span, parallel to `lines`.
     roles: Vec<Vec<Role>>,
     theme: Theme,
+    lazy_source: Option<LazySource>,
     /// Per-width cumulative row counts; the logical text remains authoritative.
     wrap_index: RefCell<Option<(usize, Rc<Vec<usize>>)>>,
+}
+
+#[derive(Debug, Clone)]
+struct LazySource {
+    bytes: std::sync::Arc<[u8]>,
+    side: source::ComparedSide,
+    rows: usize,
+    // A fixed-size set of recent source offsets. It never grows with the file.
+    offsets: RefCell<Vec<(usize, usize)>>,
+    wraps: RefCell<Option<WrapCache>>,
+    last_width: RefCell<Option<(usize, usize)>>,
+}
+
+#[derive(Debug, Clone)]
+struct WrapCache {
+    width: usize,
+    offsets: Vec<(usize, usize)>,
+    total: Option<usize>,
 }
 
 type Captures = Vec<Option<u8>>;
@@ -817,6 +836,7 @@ impl Preview {
             ordinary: None,
             roles,
             theme: *theme,
+            lazy_source: None,
             wrap_index: RefCell::new(None),
         };
         preview.restyle(theme);
@@ -1071,9 +1091,192 @@ impl Preview {
         preview
     }
 
+    /// Full file views use the ordinary enriched renderer only for small
+    /// inputs; large files retain source bytes and derive rows on demand.
+    pub fn full_source(source: &source::CapturedSource, theme: &Theme) -> Self {
+        let text = std::str::from_utf8(&source.bytes).expect("validated source");
+        let small = text.len() <= 256 * 1024
+            && text.split_terminator('\n').take(20_001).count() <= 20_000
+            && text.split_terminator('\n').all(|line| {
+                let mut count = 0usize;
+                !line.chars().any(|c| {
+                    count = count.saturating_add(if c == '\t' {
+                        4
+                    } else if c == '\\' {
+                        2
+                    } else if c.is_control() {
+                        c.escape_default().count()
+                    } else {
+                        1
+                    });
+                    count > 4096
+                })
+            });
+        if small {
+            return Self::source(source, theme);
+        }
+        let rows = text.bytes().filter(|b| *b == b'\n').count()
+            + usize::from(!text.is_empty() && !text.ends_with('\n'));
+        let mut preview = Self::compose("", None, None, true, true, theme);
+        preview.lines.clear();
+        preview.cells.clear();
+        preview.locations.clear();
+        preview.roles.clear();
+        preview.width = usize::MAX;
+        preview.lazy_source = Some(LazySource {
+            bytes: source.bytes.clone(),
+            side: source.side,
+            rows,
+            offsets: RefCell::new(vec![(0, 0)]),
+            wraps: RefCell::new(None),
+            last_width: RefCell::new(None),
+        });
+        preview.title = Some(format!(
+            "Captured {} {}",
+            source.side.label(),
+            crate::git::visible_bytes(&source.path)
+        ));
+        preview.add_reason(&format!(
+            "Captured {} {} · {} · basic rendering for large source",
+            source.side.label(),
+            crate::git::visible_bytes(&source.path),
+            &source.identity[..12]
+        ));
+        preview
+    }
+
+    pub fn is_lazy_source(&self) -> bool {
+        self.lazy_source.is_some()
+    }
+    pub fn row_count(&self) -> usize {
+        self.lazy_source
+            .as_ref()
+            .map_or(self.lines.len(), |source| source.rows)
+    }
+    pub fn lazy_row(&self, row: usize) -> Option<&str> {
+        let source = self.lazy_source.as_ref()?;
+        if row >= source.rows {
+            return None;
+        }
+        let (mut current, mut offset) = source
+            .offsets
+            .borrow()
+            .iter()
+            .copied()
+            .filter(|(index, _)| *index <= row)
+            .max_by_key(|(index, _)| *index)
+            .unwrap_or((0, 0));
+        while current < row {
+            offset += source.bytes[offset..]
+                .iter()
+                .position(|byte| *byte == b'\n')?
+                + 1;
+            current += 1;
+        }
+        let end = source.bytes[offset..]
+            .iter()
+            .position(|byte| *byte == b'\n')
+            .map_or(source.bytes.len(), |end| offset + end);
+        let mut offsets = source.offsets.borrow_mut();
+        if !offsets.iter().any(|(index, _)| *index == row) {
+            if offsets.len() == 256 {
+                offsets.remove(1);
+            }
+            offsets.push((row, offset));
+        }
+        std::str::from_utf8(&source.bytes[offset..end]).ok()
+    }
+    pub fn location(&self, row: usize) -> Option<(Option<usize>, Option<usize>)> {
+        if let Some(source) = &self.lazy_source {
+            return (row < source.rows).then_some(match source.side {
+                source::ComparedSide::Old => (Some(row + 1), None),
+                source::ComparedSide::New => (None, Some(row + 1)),
+            });
+        }
+        self.locations.get(row).copied()
+    }
+    pub fn source_width(grapheme: &str, column: usize) -> usize {
+        if grapheme == "\t" {
+            4 - column % 4
+        } else if grapheme.chars().any(|c| c == '\\' || c.is_control()) {
+            grapheme
+                .chars()
+                .map(|c| {
+                    if c == '\\' {
+                        2
+                    } else if c.is_control() {
+                        c.escape_default().count()
+                    } else {
+                        unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+                    }
+                })
+                .sum()
+        } else {
+            grapheme.width()
+        }
+    }
+    pub fn row_width(&self, row: usize) -> usize {
+        if let Some(source) = &self.lazy_source {
+            if let Some((cached_row, width)) = *source.last_width.borrow()
+                && cached_row == row
+            {
+                return width;
+            }
+            let width = self.lazy_row(row).map_or(0, |raw| {
+                raw.graphemes(true).fold(0usize, |col, g| {
+                    col.saturating_add(Self::source_width(g, col))
+                })
+            });
+            *source.last_width.borrow_mut() = Some((row, width));
+            width
+        } else {
+            self.lines.get(row).map_or(0, Line::width)
+        }
+    }
+    pub fn first_nonblank(&self, row: usize) -> usize {
+        let mut column = 0;
+        if let Some(raw) = self.lazy_row(row) {
+            for g in raw.graphemes(true) {
+                if !g.chars().all(char::is_whitespace) {
+                    break;
+                }
+                column += Self::source_width(g, column);
+            }
+        }
+        column
+    }
+    pub fn source_cell(&self, row: usize, scalar: usize) -> Option<usize> {
+        if let Some(cells) = self.cells.get(row) {
+            return cells.iter().position(|v| *v == Some(scalar));
+        }
+        let mut source = 0;
+        let mut column = 0;
+        for g in self.lazy_row(row)?.graphemes(true) {
+            if source == scalar {
+                return Some(column);
+            }
+            source += g.chars().count();
+            column += Self::source_width(g, column);
+        }
+        None
+    }
+
     /// Bounded hit testing uses the retained render transform, never a source guess.
     pub fn hit_test(&self, row: usize, column: usize) -> Option<usize> {
-        self.cells.get(row)?.get(column).copied().flatten()
+        if let Some(cells) = self.cells.get(row) {
+            return cells.get(column).copied().flatten();
+        }
+        let mut cell = 0;
+        let mut scalar = 0;
+        for g in self.lazy_row(row)?.graphemes(true) {
+            let end = cell + Self::source_width(g, cell);
+            if column < end {
+                return Some(scalar);
+            }
+            cell = end;
+            scalar += g.chars().count();
+        }
+        None
     }
 
     /// A clipped wide grapheme is rendered as padding and has no source target.
@@ -1085,6 +1288,19 @@ impl Preview {
         width: usize,
     ) -> Option<usize> {
         if column < left || column >= left.saturating_add(width) {
+            return None;
+        }
+        if let Some(raw) = self.lazy_row(row) {
+            let mut cell = 0;
+            for g in raw.graphemes(true) {
+                let end = cell + Self::source_width(g, cell);
+                if column >= cell && column < end {
+                    return (cell >= left && end <= left.saturating_add(width))
+                        .then(|| self.hit_test(row, column))
+                        .flatten();
+                }
+                cell = end;
+            }
             return None;
         }
         let mut cell = 0;
@@ -1103,34 +1319,87 @@ impl Preview {
     }
 
     /// Cell ranges for each visual row, retaining grapheme boundaries.
-    fn segments(&self, row: usize, width: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
-        let mut graphemes = self.lines[row]
-            .spans
-            .iter()
-            .flat_map(|s| s.content.graphemes(true))
-            .peekable();
+    fn segments(&self, row: usize, width: usize) -> Box<dyn Iterator<Item = (usize, usize)> + '_> {
+        let lazy = self.lazy_row(row);
+        let mut graphemes: Box<dyn Iterator<Item = &str> + '_> = if let Some(raw) = lazy {
+            Box::new(raw.graphemes(true))
+        } else {
+            Box::new(
+                self.lines[row]
+                    .spans
+                    .iter()
+                    .flat_map(|s| s.content.graphemes(true)),
+            )
+        };
+        let mut next = graphemes.next();
         let mut cell = 0usize;
         let mut first = true;
         let width = width.max(1);
-        std::iter::from_fn(move || {
-            if !first && graphemes.peek().is_none() {
+        Box::new(std::iter::from_fn(move || {
+            if !first && next.is_none() {
                 return None;
             }
             first = false;
             let start = cell;
-            while let Some(g) = graphemes.peek() {
-                let size = g.width();
+            while let Some(g) = next {
+                let size = if lazy.is_some() {
+                    Self::source_width(g, cell)
+                } else {
+                    g.width()
+                };
                 if cell > start && cell.saturating_add(size) > start.saturating_add(width) {
                     break;
                 }
                 cell = cell.saturating_add(size);
-                graphemes.next();
+                next = graphemes.next();
                 if cell.saturating_sub(start) >= width {
                     break;
                 }
             }
             Some((start, cell))
-        })
+        }))
+    }
+
+    fn lazy_wrap_before(&self, row: usize, width: usize) -> usize {
+        let source = self.lazy_source.as_ref().unwrap();
+        let width = width.max(1);
+        {
+            let mut cache = source.wraps.borrow_mut();
+            if cache.as_ref().is_none_or(|cache| cache.width != width) {
+                *cache = Some(WrapCache {
+                    width,
+                    offsets: vec![(0, 0)],
+                    total: None,
+                });
+            }
+        }
+        let (mut current, mut visual) = source
+            .wraps
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .offsets
+            .iter()
+            .copied()
+            .filter(|(index, _)| *index <= row)
+            .max_by_key(|(index, _)| *index)
+            .unwrap_or((0, 0));
+        while current < row.min(source.rows) {
+            visual = visual.saturating_add(self.segments(current, width).count());
+            current += 1;
+        }
+        let mut wraps = source.wraps.borrow_mut();
+        let cache = wraps.as_mut().unwrap();
+        if !cache.offsets.iter().any(|(index, _)| *index == current) {
+            if cache.offsets.len() == 256 {
+                cache.offsets.remove(1);
+            }
+            cache.offsets.push((current, visual));
+        }
+        if current == source.rows {
+            cache.total = Some(visual);
+        }
+        visual
     }
 
     fn wrap_index(&self, width: usize) -> Rc<Vec<usize>> {
@@ -1151,15 +1420,31 @@ impl Preview {
     }
 
     pub fn visual_rows(&self, width: usize) -> usize {
+        if let Some(source) = &self.lazy_source {
+            if let Some(total) = source
+                .wraps
+                .borrow()
+                .as_ref()
+                .filter(|cache| cache.width == width.max(1))
+                .and_then(|cache| cache.total)
+            {
+                return total;
+            }
+            return self.lazy_wrap_before(source.rows, width);
+        }
         *self.wrap_index(width).last().unwrap_or(&0)
     }
 
     pub fn visual_position(&self, row: usize, column: usize, width: usize) -> (usize, usize) {
-        let row = row.min(self.lines.len().saturating_sub(1));
-        if self.lines.is_empty() {
+        let row = row.min(self.row_count().saturating_sub(1));
+        if self.row_count() == 0 {
             return (0, 0);
         }
-        let before = self.wrap_index(width)[row];
+        let before = if self.is_lazy_source() {
+            self.lazy_wrap_before(row, width)
+        } else {
+            self.wrap_index(width)[row]
+        };
         for (index, (start, end)) in self.segments(row, width).enumerate() {
             if column < end || start == end {
                 return (
@@ -1172,6 +1457,32 @@ impl Preview {
     }
 
     pub fn visual_segment(&self, visual: usize, width: usize) -> Option<(usize, usize, usize)> {
+        if let Some(source) = &self.lazy_source {
+            self.lazy_wrap_before(0, width);
+            let (mut row, mut before) = source
+                .wraps
+                .borrow()
+                .as_ref()
+                .unwrap()
+                .offsets
+                .iter()
+                .copied()
+                .filter(|(_, position)| *position <= visual)
+                .max_by_key(|(_, position)| *position)
+                .unwrap_or((0, 0));
+            while row < source.rows {
+                let mut segments = self.segments(row, width);
+                for (index, (start, end)) in segments.by_ref().enumerate() {
+                    if before + index == visual {
+                        self.lazy_wrap_before(row, width);
+                        return Some((row, start, end));
+                    }
+                }
+                before += self.segments(row, width).count();
+                row += 1;
+            }
+            return None;
+        }
         let offsets = self.wrap_index(width);
         if visual >= *offsets.last()? {
             return None;
@@ -1189,6 +1500,67 @@ impl Preview {
         height: usize,
         width: usize,
     ) -> Vec<Line<'static>> {
+        if self.is_lazy_source() {
+            return (top..top.saturating_add(height).min(self.row_count()))
+                .filter_map(|row| {
+                    let raw = self.lazy_row(row)?;
+                    let mut column = 0usize;
+                    let mut spans = Vec::new();
+                    for g in raw.graphemes(true) {
+                        let size = Self::source_width(g, column);
+                        let end = column.saturating_add(size);
+                        if end > left && column < left.saturating_add(width) {
+                            let rendered = if column < left || end > left.saturating_add(width) {
+                                " ".repeat(end.min(left.saturating_add(width)) - column.max(left))
+                            } else if g == "\t" {
+                                " ".repeat(size)
+                            } else if g.chars().any(|c| c == '\\' || c.is_control()) {
+                                g.chars()
+                                    .map(|c| {
+                                        if c == '\\' {
+                                            "\\\\".to_owned()
+                                        } else if c.is_control() {
+                                            c.escape_default().to_string()
+                                        } else {
+                                            c.to_string()
+                                        }
+                                    })
+                                    .collect()
+                            } else {
+                                g.to_owned()
+                            };
+                            spans.push(Span::styled(rendered, self.theme.style(Role::default())));
+                        }
+                        column = end;
+                        if column >= left.saturating_add(width) {
+                            break;
+                        }
+                    }
+                    if let Some(search) = self.search.as_ref().filter(|search| search.lazy) {
+                        crate::search::scan_lazy(
+                            self,
+                            &search.word,
+                            search.literal,
+                            Some(row),
+                            |hit| {
+                                let mut cell = left;
+                                for span in &mut spans {
+                                    let end = cell + span.width();
+                                    if cell < hit.end && end > hit.start {
+                                        span.style = span.style.bg(self.theme.search_bg);
+                                        if let Some(fg) = self.theme.search_fg {
+                                            span.style = span.style.fg(fg);
+                                        }
+                                    }
+                                    cell = end;
+                                }
+                            },
+                        );
+                    }
+                    Some(Line::from(spans))
+                })
+                .collect();
+        }
         self.lines
             .iter()
             .skip(top)

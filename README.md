@@ -133,8 +133,13 @@ and deletions for the selected file.
 In a diff, `f` opens the captured old or new file corresponding to the cursor
 line; on a context line it uses the selected side (`[` / `]`). On a header it
 opens the selected side at the start of the file. `f`, `Esc`, or `Ctrl-O`
-returns to the diff. Source views have the same display limits and availability
-as code navigation; unavailable captured content is reported in the status bar.
+returns to the diff at its previous position. Full-file views use the captured
+comparison bytes, including text beyond the normal preview row and line limits.
+Large files use basic coloring and load visible rows on demand. Search and copy
+work on the captured text; the 1 MiB copy limit still applies. Git-classified
+binary files, missing sides, non-UTF-8 text and comparisons without complete
+source proof cannot be opened, and the status bar explains why. Code navigation
+is available only for sources included in the navigation index.
 
 prok never writes to the repository, the index, refs or Git configuration.
 
@@ -225,6 +230,7 @@ toggle_mark = "m"
 go_to_definition = "gd"
 next_file_diff = "ctrl-j"
 toggle_after_changes = ""  # an empty string disables an action
+open_full_file = "f"
 
 [keyboard]
 layouts = ["ru", "uk", "be"]   # [] turns layout translation off

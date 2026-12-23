@@ -15,6 +15,8 @@ pub enum SourceIdentity {
     Unavailable,
 }
 
+type CapturedSides = (std::sync::Arc<[u8]>, std::sync::Arc<[u8]>);
+
 #[derive(Debug, Clone)]
 pub struct Item {
     pub old_path: Vec<u8>,
@@ -30,7 +32,7 @@ pub struct Item {
     /// Digest of both complete captured sides and semantic item metadata.
     /// Missing when the representation cannot prove complete side bytes.
     pub canonical_identity: Option<String>,
-    pub captured_sources: Option<(Vec<u8>, Vec<u8>)>,
+    pub captured_sources: Option<CapturedSides>,
     statistics: Statistics,
 }
 
@@ -894,7 +896,7 @@ pub(crate) fn capture_with_hook(
             );
             if let Some((identity, old, new)) = proven {
                 item.canonical_identity = Some(identity);
-                item.captured_sources = Some((old, new));
+                item.captured_sources = Some((old.into(), new.into()));
             }
             item.statistics = item.derive_statistics();
             if item.statistics == Statistics::Unavailable {

@@ -3965,3 +3965,48 @@ fn help_search_starts_with_slash_and_uses_bottom_terminal_row() {
     session.send(b",q");
     session.finish(0);
 }
+
+#[test]
+fn full_file_large_source_terminal() {
+    let directory = tempfile::Builder::new()
+        .prefix("review-full-file-pty-")
+        .tempdir()
+        .unwrap();
+    let binary = std::env::var_os("REVIEW_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
+    let ctx = setup(
+        std::fs::canonicalize(binary).unwrap(),
+        None,
+        which("git"),
+        directory.path().to_owned(),
+    );
+    let repo = ctx.root.join("large-file-pty");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| ctx.git_in(&repo, args);
+    git(&["init", "-q"]);
+    git(&["config", "user.name", "Full file test"]);
+    git(&["config", "user.email", "full-file@example.invalid"]);
+    let content = format!(
+        "old\n{}{}NEEDLE\n",
+        "middle\n".repeat(20000),
+        "x".repeat(5000)
+    );
+    write(&repo.join("large.txt"), &content);
+    git(&["add", "."]);
+    git(&["commit", "-qm", "initial"]);
+    write(
+        &repo.join("large.txt"),
+        content.replacen("old\n", "new\n", 1),
+    );
+    let mut session = ctx.session_in(&repo, &["--", "HEAD"]);
+    closed(&mut session);
+    session.send(b"\rf");
+    session.wait_text("20002 lines");
+    session.send(b"/NEEDLE\r");
+    session.wait_text("NEEDLE");
+    session.send(b"f");
+    session.wait_text("diff --git");
+    session.send(b",q");
+    session.finish(0);
+}

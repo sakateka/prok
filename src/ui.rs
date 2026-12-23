@@ -405,7 +405,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                         .visual_segment(visual_top + offset, app.viewport.1)
                         .map(|(row, start, _)| (row, start))
                 } else {
-                    (app.top + offset < preview.lines.len()).then_some((app.top + offset, app.left))
+                    (app.top + offset < preview.row_count()).then_some((app.top + offset, app.left))
                 }
             })
             .collect();
@@ -419,11 +419,13 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             })
             .collect();
         // The match under the cursor is drawn over the ordinary match colors.
-        if let Some(current) = preview
-            .search
-            .as_ref()
-            .and_then(|search| search.current(app.cursor))
-        {
+        if let Some(current) = preview.search.as_ref().and_then(|search| {
+            if search.lazy {
+                search.current_lazy(preview, app.cursor)
+            } else {
+                search.current(app.cursor)
+            }
+        }) {
             for (line, &(row, left)) in lines.iter_mut().zip(&rows) {
                 if row != current.row {
                     continue;
@@ -561,7 +563,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 cursorline_style(),
             );
         }
-        let total = preview.lines.len();
+        let total = preview.row_count();
         let (row, column) = if total == 0 {
             (0, 0)
         } else {

@@ -40,6 +40,7 @@ pub struct Row<'a> {
     /// cells beyond the map) lie past the row's end. Without a map, `text` is
     /// the rendered row and cells follow its grapheme widths.
     pub cells: Option<Cow<'a, [Option<usize>]>>,
+    pub source_display: bool,
 }
 
 pub struct Copied {
@@ -55,7 +56,12 @@ fn scalar(row: &Row, cell: usize) -> Option<usize> {
             let mut start = 0;
             let mut scalars = 0;
             for grapheme in row.text.graphemes(true) {
-                let end = start + grapheme.width();
+                let end = start
+                    + if row.source_display {
+                        crate::preview::Preview::source_width(grapheme, start)
+                    } else {
+                        grapheme.width()
+                    };
                 if cell < end {
                     return Some(scalars);
                 }
@@ -121,6 +127,18 @@ pub fn extract<'a>(
             // A start past the row's end selects nothing from it.
             graphemes(&row.text, first, last)
         };
+        let separator = usize::from((!linewise && lines > 0) || linewise);
+        if text
+            .len()
+            .saturating_add(part.len())
+            .saturating_add(separator)
+            > LIMIT
+        {
+            return Err(format!(
+                "Selection exceeds {} MiB; nothing copied",
+                LIMIT / 1024 / 1024
+            ));
+        }
         if !linewise && lines > 0 {
             text.push('\n');
         }
@@ -165,6 +183,7 @@ mod clipboard_tests {
         Some(Row {
             text: Cow::Borrowed(text),
             cells: None,
+            source_display: false,
         })
     }
 
