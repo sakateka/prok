@@ -83,66 +83,58 @@ fn highlight(side: &source::Side, embedded: bool) -> anyhow::Result<Captures> {
         name if name.ends_with(".h.in") => "h",
         _ => path.extension().and_then(|ext| ext.to_str()).unwrap_or(""),
     };
-    let (language, query) = match extension {
+    let (language, query): (_, &str) = match extension {
         "rs" => (
             tree_sitter_rust::LANGUAGE,
-            tree_sitter_rust::HIGHLIGHTS_QUERY.to_owned(),
+            tree_sitter_rust::HIGHLIGHTS_QUERY,
         ),
-        "c" | "h" => (
-            tree_sitter_c::LANGUAGE,
-            tree_sitter_c::HIGHLIGHT_QUERY.to_owned(),
-        ),
+        "c" | "h" => (tree_sitter_c::LANGUAGE, tree_sitter_c::HIGHLIGHT_QUERY),
         "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => (
             tree_sitter_cpp::LANGUAGE,
-            format!(
+            &format!(
                 "{}\n{}",
                 tree_sitter_c::HIGHLIGHT_QUERY,
                 tree_sitter_cpp::HIGHLIGHT_QUERY
             ),
         ),
-        "go" => (
-            tree_sitter_go::LANGUAGE,
-            tree_sitter_go::HIGHLIGHTS_QUERY.to_owned(),
+        "fbs" => (
+            tree_sitter_flatbuffers::LANGUAGE,
+            include_str!("flatbuffers.scm"),
         ),
+        "go" => (tree_sitter_go::LANGUAGE, tree_sitter_go::HIGHLIGHTS_QUERY),
         "py" | "pyi" => (
             tree_sitter_python::LANGUAGE,
-            tree_sitter_python::HIGHLIGHTS_QUERY.to_owned(),
+            tree_sitter_python::HIGHLIGHTS_QUERY,
         ),
-        "zig" => (
-            tree_sitter_zig::LANGUAGE,
-            tree_sitter_zig::HIGHLIGHTS_QUERY.to_owned(),
-        ),
+        "zig" => (tree_sitter_zig::LANGUAGE, tree_sitter_zig::HIGHLIGHTS_QUERY),
         "sh" | "bash" => (
             tree_sitter_bash::LANGUAGE,
-            tree_sitter_bash::HIGHLIGHT_QUERY.to_owned(),
+            tree_sitter_bash::HIGHLIGHT_QUERY,
         ),
         "yaml" | "yml" => (
             tree_sitter_yaml::LANGUAGE,
-            tree_sitter_yaml::HIGHLIGHTS_QUERY.to_owned(),
+            tree_sitter_yaml::HIGHLIGHTS_QUERY,
         ),
         "toml" => (
             tree_sitter_toml_ng::LANGUAGE,
             // Upstream captures an entire bare-key pair as a property and quoted
             // keys as strings. Restrict key coloring to the key nodes themselves.
-            tree_sitter_toml_ng::HIGHLIGHTS_QUERY
+            &tree_sitter_toml_ng::HIGHLIGHTS_QUERY
                 .replace("(bare_key) @type", "(bare_key) @property")
                 .replace("(quoted_key) @string", "(quoted_key) @property")
                 .replace("(pair\n  (bare_key)) @property", ""),
         ),
         "json" => (
             tree_sitter_json::LANGUAGE,
-            tree_sitter_json::HIGHLIGHTS_QUERY.to_owned(),
+            tree_sitter_json::HIGHLIGHTS_QUERY,
         ),
         "meson" => (
             arborium_meson::language(),
-            arborium_meson::HIGHLIGHTS_QUERY
+            &arborium_meson::HIGHLIGHTS_QUERY
                 .replace("@conditional", "@keyword")
                 .replace("@repeat", "@keyword"),
         ),
-        "just" => (
-            arborium_just::language(),
-            arborium_just::HIGHLIGHTS_QUERY.to_owned(),
-        ),
+        "just" => (arborium_just::language(), arborium_just::HIGHLIGHTS_QUERY),
         // Tree-sitter stays authoritative; syntect covers the remaining languages.
         _ => return crate::syntect::highlight(path, &side.content),
     };
@@ -154,7 +146,7 @@ fn highlight(side: &source::Side, embedded: bool) -> anyhow::Result<Captures> {
         "comment", "string", "keyword", "function", "type", "constant", "number", "operator",
         "variable",
     ];
-    if matches!(extension, "yaml" | "yml") {
+    if matches!(extension, "yaml" | "yml" | "fbs") {
         names.extend(["property", "boolean", "label", "attribute", "punctuation"]);
     }
     if extension == "toml" {
@@ -175,7 +167,7 @@ fn highlight(side: &source::Side, embedded: bool) -> anyhow::Result<Captures> {
         configuration
     } else {
         let mut configuration =
-            HighlightConfiguration::new(language.into(), extension, &query, "", "")?;
+            HighlightConfiguration::new(language.into(), extension, query, "", "")?;
         configuration.configure(&names);
         let configuration = Rc::new(configuration);
         HIGHLIGHT_CONFIGS.with(|configs| {

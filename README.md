@@ -270,11 +270,12 @@ back to where `gd` or `gr` was pressed; the result window does not reappear.
 `:set icons` shows Nerd Font file icons before the file headers and
 `:set noicons` hides them; the setting is saved in the configuration.
 
-Highlighting covers the same languages plus TOML, Meson and Just through tree-sitter, and
-everything else bat supports through syntect. Systemd service files, YAML and
-service Jinja templates, C header templates, and Dockerfile variants are also
-recognized. Rustdoc fenced Rust examples and C
-preambles attached to Go cgo imports also receive embedded syntax highlighting.
+Highlighting covers the same languages plus FlatBuffers schemas (`.fbs`), TOML,
+Meson and Just through tree-sitter, and everything else bat supports through
+syntect. Systemd service files, YAML and service Jinja templates, C header
+templates, and Dockerfile variants are also recognized. Rustdoc fenced Rust
+examples and C preambles attached to Go cgo imports also receive embedded
+syntax highlighting.
 
 ## Configuration
 

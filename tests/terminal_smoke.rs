@@ -3967,6 +3967,64 @@ fn help_search_starts_with_slash_and_uses_bottom_terminal_row() {
 }
 
 #[test]
+fn flatbuffers_colors_in_diffs_and_full_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let binary = std::env::var_os("REVIEW_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_prok")));
+    let ctx = setup(
+        std::fs::canonicalize(binary).unwrap(),
+        None,
+        which("git"),
+        directory.path().to_owned(),
+    );
+    let path = ctx.repo.join("jobs.fbs");
+    let schema = r#"namespace Demo;
+enum State : byte { Idle, Ready }
+struct Digest { data:[ubyte:16]; }
+/// Pending jobs
+table Job {
+  hashes:[Digest] (required);
+  state:State = Ready;
+  active:bool = true;
+  priority:int = -42;
+}
+rpc_service Queue { Push(Job):Job; }
+root_type Job;
+file_identifier "JOBS";
+"#;
+    write(&path, schema);
+    ctx.git_run(&["add", "jobs.fbs"]);
+    write(&path, schema.replace("-42", "123"));
+
+    let mut session = ctx.session(&["--", "--", "jobs.fbs"]);
+    session.wait_text("Files");
+    session.send(b"\r");
+    session.wait_text("+  priority:int = 123;");
+    for number in ["-42;", "123;"] {
+        assert_token(&session, number, rgb(177, 98, 134));
+    }
+    session.send(b"f");
+    session.wait_text("namespace Demo;");
+    for (token, color) in [
+        ("table Job", rgb(251, 73, 52)),
+        ("/// Pending", rgb(102, 92, 84)),
+        ("16]", rgb(177, 98, 134)),
+        ("hashes", rgb(69, 133, 136)),
+        ("Digest]", rgb(142, 192, 124)),
+        ("required", rgb(214, 93, 14)),
+        ("Ready;", rgb(212, 135, 156)),
+        ("true", rgb(214, 93, 14)),
+        ("Push", rgb(238, 189, 53)),
+        ("\"JOBS\"", rgb(152, 151, 26)),
+    ] {
+        assert_token(&session, token, color);
+    }
+    session.send(b",q");
+    session.finish(0);
+}
+
+#[test]
 fn full_file_large_source_terminal() {
     let directory = tempfile::Builder::new()
         .prefix("review-full-file-pty-")
